@@ -52,6 +52,22 @@ describe("full pipeline on synthetic throws", () => {
     expect(frames.some((f) => f.marker && f.marker.score >= 4)).toBe(true);
   });
 
+  it("measures a disc moved slowly by hand close to the camera", () => {
+    // ~3 m/s, 0.8 m above the lens: the disc is ~120 px across here.
+    const scene = defaultScene({
+      start: { x: 0.05, y: 0.7, z: 0.8 },
+      velocity: { x: 0, y: -3, z: 0 },
+      spinRps: -2,
+      markerLuma: null,
+      seed: 21,
+    });
+    const { passes, outcomes } = runPipeline(scene, 30, 60, 0.6);
+    expect(passes).toHaveLength(1);
+    const result = expectResult(outcomes[0]);
+    expect(result.speedMps / 3).toBeGreaterThan(0.95);
+    expect(result.speedMps / 3).toBeLessThan(1.05);
+  });
+
   it("handles 30 fps with 4 ms motion blur", () => {
     const scene = defaultScene({
       exposureS: 0.004,

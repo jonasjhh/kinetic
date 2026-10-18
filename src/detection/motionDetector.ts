@@ -4,7 +4,7 @@ import {
   type LabelBuffers,
 } from "../vision/components";
 import { blobShape, touchesImageEdge } from "../vision/shape";
-import type { Candidate } from "./types";
+import type { BlobRejectReason, Candidate, RejectedBlob } from "./types";
 
 // Frames used to build the background before anything is reported. The
 // model learns fast during warm-up, then slowly.
@@ -31,7 +31,9 @@ const INITIAL_VARIANCE = 36;
 // anything much smaller is noise, anything far bigger is not a disc.
 const MIN_BLOB_PIXELS = 20;
 const MIN_DIAMETER_PX = 4.5;
-const MAX_DIAMETER_FRACTION = 0.4; // of the image's short side
+// Of the image's short side. Generous so a disc waved close to the camera
+// in a hand test still counts; real throws are far smaller.
+const MAX_DIAMETER_FRACTION = 0.6;
 // Motion blur stretches a disc along its path, but not endlessly: long
 // thin blobs are edges, wires or light bands.
 const MAX_ELONGATION = 5;
@@ -42,6 +44,9 @@ const MIN_MOVING_FRACTION = 0.25;
 // scattered blobs.
 const MIN_FILL = 0.55;
 const MAX_CANDIDATES = 40;
+// Debug mode: blobs from this size up are reported when rejected.
+const REPORT_MIN_PIXELS = 8;
+const MAX_REPORTED_REJECTS = 15;
 
 // This much of the frame changing at once means the phone itself moved
 // (picked up, bumped): start the background over.
@@ -70,6 +75,11 @@ export class MotionDetector {
   private gainHistogram = new Uint32Array(GAIN_BINS);
   private frames = 0;
   lastMeanLuma = 0;
+  // Debug mode: why blobs were discarded, and how often the background had
+  // to start over (the phone itself moved).
+  collectRejected = false;
+  lastRejected: RejectedBlob[] = [];
+  resets = 0;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -137,13 +147,15 @@ export class MotionDetector {
       moving[i] = Math.abs(value - previous[i]) > MIN_DIFF ? 1 : 0;
     }
 
+    this.lastRejected = [];
     if (foregroundCount > n * RESET_FOREGROUND_FRACTION) {
       this.frames = 0;
+      this.resets++;
       return [];
     }
 
     const blobs = findBlobs(foreground, this.width, this.height, this.buffers, {
-      minPixels: MIN_BLOB_PIXELS,
+      minPixels: this.collectRejected ? REPORT_MIN_PIXELS : MIN_BLOB_PIXELS,
       aux: moving,
       values: contrast,
     });
@@ -163,18 +175,34 @@ export class MotionDetector {
     this.frames++;
 
     const candidates: Candidate[] = [];
+    const rejected: RejectedBlob[] = [];
     for (const blob of blobs) {
-      if (blob.auxCount / blob.count < MIN_MOVING_FRACTION) continue;
       const shape = blobShape(blob);
-      if (shape.minor < MIN_DIAMETER_PX) continue;
-      if (
+      const ellipseArea = (Math.PI / 4) * shape.major * shape.minor;
+      let reason: BlobRejectReason | null = null;
+      if (blob.count < MIN_BLOB_PIXELS || shape.minor < MIN_DIAMETER_PX)
+        reason = "small";
+      else if (
         shape.minor >
         MAX_DIAMETER_FRACTION * Math.min(this.width, this.height)
       )
+        reason = "large";
+      else if (shape.major > MAX_ELONGATION * shape.minor) reason = "elongated";
+      else if (blob.count / ellipseArea < MIN_FILL) reason = "ragged";
+      else if (blob.auxCount / blob.count < MIN_MOVING_FRACTION)
+        reason = "static";
+      if (reason) {
+        if (this.collectRejected) {
+          rejected.push({
+            x: shape.cx,
+            y: shape.cy,
+            major: shape.major,
+            minor: shape.minor,
+            reason,
+          });
+        }
         continue;
-      if (shape.major > MAX_ELONGATION * shape.minor) continue;
-      const ellipseArea = (Math.PI / 4) * shape.major * shape.minor;
-      if (blob.count / ellipseArea < MIN_FILL) continue;
+      }
       candidates.push({
         x: shape.cx,
         y: shape.cy,
@@ -184,6 +212,10 @@ export class MotionDetector {
         contrast: blob.valueSum / blob.count,
         border: touchesImageEdge(blob, this.width, this.height),
       });
+    }
+    if (this.collectRejected) {
+      rejected.sort((a, b) => b.major * b.minor - a.major * a.minor);
+      this.lastRejected = rejected.slice(0, MAX_REPORTED_REJECTS);
     }
     candidates.sort((a, b) => b.count - a.count);
     return candidates.length > MAX_CANDIDATES

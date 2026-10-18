@@ -1,5 +1,6 @@
 import { MARKER_GUIDE_RADIUS } from "../capture/markerGuide";
 import type { OverlayBlob } from "../capture/messages";
+import { BLOB_REJECT_LABEL } from "../debug/types";
 import { colors } from "../ui/theme";
 
 const MAX_HEIGHT_VH = 42;
@@ -40,8 +41,13 @@ export function CameraView({
               left: `${b.x * 100}%`,
               top: `${b.y * 100}%`,
               width: `${Math.max(b.d * 100, 2)}%`,
+              ...(b.rejected ? styles.rejected : null),
             }}
-          />
+          >
+            {b.rejected && (
+              <span style={styles.reason}>{BLOB_REJECT_LABEL[b.rejected]}</span>
+            )}
+          </div>
         ))}
         {showMarkerGuide && (
           <div style={{ ...styles.guide, width: `${guideDiameter}%` }} />
@@ -72,6 +78,17 @@ const styles: Record<string, React.CSSProperties> = {
     border: `2px solid ${colors.accent}`,
     borderRadius: "50%",
     pointerEvents: "none",
+  },
+  rejected: { borderColor: "#ff3b3b", borderStyle: "dashed" },
+  reason: {
+    position: "absolute",
+    left: "100%",
+    top: 0,
+    marginLeft: 4,
+    whiteSpace: "nowrap",
+    fontSize: "0.7rem",
+    color: "#ff3b3b",
+    textShadow: "0 0 3px #000",
   },
   guide: {
     position: "absolute",

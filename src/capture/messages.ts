@@ -4,6 +4,7 @@ import type {
   PassPayload,
 } from "../analysis/types";
 import type { DebugCapture, DebugStats } from "../debug/types";
+import type { BlobRejectReason } from "../detection/types";
 
 export interface CaptureHealth {
   fps: number; // measured from frame timestamps
@@ -20,6 +21,7 @@ export interface OverlayBlob {
   x: number; // 0..1 of image width
   y: number;
   d: number; // 0..1 of image width
+  rejected?: BlobRejectReason; // debug mode: discarded by the detector
 }
 
 export interface MarkerCheck {
@@ -44,7 +46,8 @@ export type CaptureCommand =
   | { type: "markerCheck" }
   | { type: "brightness"; requestId: number }
   | { type: "resetHealth" }
-  | { type: "debug"; enabled: boolean };
+  | { type: "debug"; enabled: boolean }
+  | { type: "snapshot" }; // debug: send the last frames as a capture
 
 // capture worker → main
 export type CaptureEvent =

@@ -26,6 +26,7 @@ export interface Pipeline {
   disarm(): void;
   setOverlay(enabled: boolean): void;
   resetHealth(): void;
+  requestSnapshot(): void; // debug: last frames arrive via onDebugCapture
   checkMarker(): Promise<MarkerCheck>;
   measureBrightness(): Promise<number>;
   exportLastPass(): Promise<ArrayBuffer | null>;
@@ -227,6 +228,11 @@ export function usePipeline({
     [sendCapture],
   );
 
+  const requestSnapshot = useCallback(
+    () => sendCapture({ type: "snapshot" }),
+    [sendCapture],
+  );
+
   const checkMarker = useCallback(
     () =>
       new Promise<MarkerCheck>((resolve) => {
@@ -272,6 +278,7 @@ export function usePipeline({
     disarm,
     setOverlay,
     resetHealth,
+    requestSnapshot,
     checkMarker,
     measureBrightness,
     exportLastPass,

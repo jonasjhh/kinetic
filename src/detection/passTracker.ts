@@ -11,9 +11,11 @@ export interface TrackerConfig {
   discDiameterM: number;
 }
 
+// 2 m/s is far below any real throw, but lets a disc moved by hand be
+// tracked when testing.
 export function trackerConfigFor(
   discDiameterM: number,
-  minSpeedMps = 4,
+  minSpeedMps = 2,
   maxSpeedMps = 45,
 ): TrackerConfig {
   return {

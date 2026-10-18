@@ -3,7 +3,12 @@ import { controlSupport } from "../camera/cameraControls";
 import { useCamera } from "../camera/useCamera";
 import type { MarkerCheck } from "../capture/messages";
 import { CameraView } from "../components/CameraView";
-import { DebugReport } from "../components/DebugReport";
+import {
+  DebugReport,
+  StatsTable,
+  type LabelledCapture,
+} from "../components/DebugReport";
+import type { DebugCapture } from "../debug/types";
 import { SetupChecks } from "../components/SetupChecks";
 import { ThrowList } from "../components/ThrowList";
 import { useDeviceTilt } from "../device/useDeviceTilt";
@@ -59,12 +64,13 @@ export function ScanScreen({
     [],
   );
 
-  // Show detected blobs on the preview whenever it can be seen.
+  // Show detected blobs on the preview whenever it can be seen — in debug
+  // mode also while scanning, since you may be watching the screen.
   const { setOverlay, checkMarker } = pipeline;
   useEffect(() => {
     if (!camera.track) return;
-    setOverlay(!scanning);
-  }, [camera.track, scanning, setOverlay]);
+    setOverlay(!scanning || session.debug);
+  }, [camera.track, scanning, session.debug, setOverlay]);
 
   useEffect(() => {
     if (!markerChecking) return;
@@ -92,14 +98,28 @@ export function ScanScreen({
     if (buffer) downloadRecording(buffer);
   }, [pipeline]);
 
-  const debugShown = session.debugCapture ?? session.nearMiss;
-  const saveDebugCapture = () => {
-    if (!debugShown) return;
+  const debugCaptures: LabelledCapture[] = [
+    session.debugCapture && {
+      label: session.debugCapture.outcome?.ok
+        ? "Measured throw"
+        : "Accepted track",
+      capture: session.debugCapture,
+    },
+    session.nearMiss && {
+      label: "Longest rejected track",
+      capture: session.nearMiss,
+    },
+    session.snapshot && {
+      label: "Last second before Stop",
+      capture: session.snapshot,
+    },
+  ].filter((c): c is LabelledCapture => !!c);
+  const saveDebugCapture = (capture: DebugCapture) => {
     downloadRecording(
       encodeRecording({
-        payload: debugShown.payload,
+        payload: capture.payload,
         config: session.analysisConfig,
-        outcome: debugShown.outcome,
+        outcome: capture.outcome,
       }),
     );
   };
@@ -180,8 +200,20 @@ export function ScanScreen({
         onClick={toggleScan}
         disabled={camera.status !== "ready"}
       >
-        {scanning ? "Stop" : "Start"}
+        {scanning ? (session.debug ? "Stop and show frames" : "Stop") : "Start"}
       </button>
+
+      {session.debug && scanning && (
+        <div style={styles.live}>
+          <p style={styles.liveHelp}>
+            Grey circles: moving blobs passed to the tracker. Red: blobs the
+            detector discarded, with the reason. Testing by hand? Hold the disc
+            by the rim with your fingertips — your hand and arm otherwise join
+            it into one big blob — and keep the phone still.
+          </p>
+          {pipeline.debugStats && <StatsTable stats={pipeline.debugStats} />}
+        </div>
+      )}
 
       {!session.debug && (
         <ThrowList
@@ -192,7 +224,7 @@ export function ScanScreen({
       )}
       {session.debug && session.debugDone && !scanning && (
         <DebugReport
-          capture={debugShown}
+          captures={debugCaptures}
           stats={pipeline.debugStats}
           formatSpeed={session.formatSpeed}
           onSave={saveDebugCapture}
@@ -247,6 +279,18 @@ const styles: Record<string, React.CSSProperties> = {
     background: colors.panel,
     color: colors.text,
     borderColor: colors.accent,
+  },
+  live: {
+    marginTop: "0.75rem",
+    padding: "0.6rem 0.75rem",
+    borderRadius: 12,
+    background: colors.panel,
+  },
+  liveHelp: {
+    margin: "0 0 0.4rem",
+    fontSize: "0.8rem",
+    color: colors.muted,
+    lineHeight: 1.4,
   },
   status: { textAlign: "center", color: colors.muted, margin: "0.75rem 0" },
 };

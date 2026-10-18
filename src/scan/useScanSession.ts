@@ -51,6 +51,7 @@ export function useScanSession({
   // the tracker turned down.
   const [debugCapture, setDebugCapture] = useState<DebugCapture | null>(null);
   const [nearMiss, setNearMiss] = useState<DebugCapture | null>(null);
+  const [snapshot, setSnapshot] = useState<DebugCapture | null>(null);
   const [debugDone, setDebugDone] = useState(false); // a debug run ended
   const debug = settings.mode === "debug";
   const debugRef = useRef(debug);
@@ -88,6 +89,10 @@ export function useScanSession({
     (capture: DebugCapture) => {
       if (capture.kind === "rejectedTrack") {
         setNearMiss(capture);
+        return;
+      }
+      if (capture.kind === "snapshot") {
+        setSnapshot(capture);
         return;
       }
       setDebugCapture(capture);
@@ -141,6 +146,7 @@ export function useScanSession({
     setThrows([]);
     setDebugCapture(null);
     setNearMiss(null);
+    setSnapshot(null);
     setDebugDone(false);
 
     setPhase("countdown");
@@ -168,6 +174,8 @@ export function useScanSession({
 
   const stop = useCallback(() => {
     sessionRef.current++;
+    // Debug: whatever happened, keep the last second of frames to look at.
+    if (debugRef.current) pipeline.requestSnapshot();
     pipeline.disarm();
     feedback.stopSpeaking();
     setPhase("idle");
@@ -228,11 +236,13 @@ export function useScanSession({
     debug,
     debugCapture,
     nearMiss,
+    snapshot,
     debugDone,
     analysisConfig,
     clearDebug: () => {
       setDebugCapture(null);
       setNearMiss(null);
+      setSnapshot(null);
       setDebugDone(false);
     },
     pipeline,

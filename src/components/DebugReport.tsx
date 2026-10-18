@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FrameTrace } from "../analysis/types";
 import {
+  BLOB_REJECT_LABEL,
   REJECT_LABEL,
   type DebugCapture,
   type DebugStats,
 } from "../debug/types";
 import type { RejectCode } from "../detection/passTracker";
-import type { Candidate, TrackPoint } from "../detection/types";
+import type {
+  BlobRejectReason,
+  Candidate,
+  RejectedBlob,
+  TrackPoint,
+} from "../detection/types";
 import { colors, pillButton, secondaryButton } from "../ui/theme";
 
 const CANVAS_WIDTH = 800;
@@ -15,6 +21,7 @@ const MARKER_VISIBLE_SCORE = 4;
 
 const COLOR = {
   candidate: "rgba(200, 200, 200, 0.8)",
+  discarded: "#ff3b3b",
   track: "#38e0c4",
   measured: "#f5c065",
   offPath: "#ff6b6b",
@@ -29,6 +36,7 @@ interface FrameView {
   tMs: number;
   data: Uint8Array;
   candidates: Candidate[];
+  rejected: RejectedBlob[];
   point: TrackPoint | null;
   trace: FrameTrace | null;
 }
@@ -36,27 +44,36 @@ interface FrameView {
 // Shows the frames of one debug capture with everything each stage found
 // drawn on top, so a detection can be checked by eye: is the circle on the
 // disc, does it move from frame to frame, where did the analysis lose it.
+export interface LabelledCapture {
+  label: string;
+  capture: DebugCapture;
+}
+
 export function DebugReport({
-  capture,
+  captures,
   stats,
   formatSpeed,
   onSave,
   onClose,
 }: {
-  capture: DebugCapture | null;
+  captures: LabelledCapture[];
   stats: DebugStats | null;
   formatSpeed: (mps: number) => string;
-  onSave: () => void;
+  onSave: (capture: DebugCapture) => void;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState(0);
+  const capture = captures[Math.min(tab, captures.length - 1)]?.capture ?? null;
   const views = useMemo(() => (capture ? buildViews(capture) : []), [capture]);
   const [selected, setSelected] = useState(0);
   const [zoom, setZoom] = useState(true);
   useEffect(() => {
-    // Start on the first frame where the track has a detection.
+    // Start on the first frame where the track has a detection; a plain
+    // snapshot is easier to read as whole frames.
     const first = views.findIndex((v) => v.point);
     setSelected(Math.max(0, first));
-  }, [views]);
+    setZoom(capture?.kind !== "snapshot");
+  }, [views, capture]);
 
   const view = views[selected];
 
@@ -69,6 +86,19 @@ export function DebugReport({
         </button>
       </div>
 
+      {captures.length > 1 && (
+        <div style={styles.tabs}>
+          {captures.map((c, i) => (
+            <button
+              key={c.label}
+              onClick={() => setTab(i)}
+              style={{ ...styles.tab, ...(i === tab ? styles.tabOn : null) }}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
       <Verdict capture={capture} formatSpeed={formatSpeed} />
       {stats && <StatsTable stats={stats} />}
 
@@ -121,7 +151,7 @@ export function DebugReport({
           <Legend />
           <button
             style={{ ...secondaryButton, marginTop: "0.75rem" }}
-            onClick={onSave}
+            onClick={() => onSave(capture)}
           >
             Save recording (.kinetic)
           </button>
@@ -142,6 +172,7 @@ function buildViews(capture: DebugCapture): FrameView[] {
       tMs: ft ? ft.tMs : (f.t - t0) / 1000,
       data: f.data,
       candidates: payload.candidates?.[i] ?? [],
+      rejected: payload.rejectedBlobs?.[i] ?? [],
       point:
         payload.detection.points.find((p) => p.frame === f.frameIndex) ?? null,
       trace: ft,
@@ -158,7 +189,10 @@ function Verdict({
 }) {
   let tone: string = colors.warn;
   let text: string;
-  if (!capture) {
+  if (capture?.kind === "snapshot") {
+    text =
+      "The last frames before you pressed Stop, with everything the detector saw: grey circles are moving blobs passed on to the tracker, red ones were discarded (the reason is written next to them).";
+  } else if (!capture) {
     text =
       "No track lasting two or more frames was found. Either nothing moved over the camera, or the detector didn't see the disc — check the counts below.";
   } else if (capture.kind === "rejectedTrack") {
@@ -182,10 +216,29 @@ function Verdict({
   return <p style={{ ...styles.verdict, borderColor: tone }}>{text}</p>;
 }
 
-function StatsTable({ stats }: { stats: DebugStats }) {
+export function StatsTable({ stats }: { stats: DebugStats }) {
   const rejected = Object.entries(stats.rejected) as [RejectCode, number][];
+  const discarded = Object.entries(stats.blobsDiscarded) as [
+    BlobRejectReason,
+    number,
+  ][];
   return (
     <div style={styles.stats}>
+      {stats.backgroundResets > 0 && (
+        <div style={{ color: colors.warn }}>
+          Background restarted {stats.backgroundResets}× — the whole picture
+          changed, so the phone moved. Lay it still on the ground.
+        </div>
+      )}
+      {discarded.length > 0 && (
+        <div>
+          Blobs the detector discarded:{" "}
+          {discarded
+            .sort((a, b) => b[1] - a[1])
+            .map(([r, n]) => `${n} ${BLOB_REJECT_LABEL[r]}`)
+            .join(", ")}
+        </div>
+      )}
       <div>Frames analysed: {stats.framesSeen}</div>
       <div>Moving blobs passing the detector: {stats.candidatesSeen}</div>
       <div>Blobs never linked to a second frame: {stats.singletons}</div>
@@ -216,7 +269,12 @@ function FrameDetails({ view }: { view: FrameView }) {
     <div style={styles.details}>
       <div>
         <b>Detector:</b> {view.candidates.length} moving blob
-        {view.candidates.length === 1 ? "" : "s"};{" "}
+        {view.candidates.length === 1 ? "" : "s"} passed
+        {view.rejected.length > 0 &&
+          `, ${view.rejected.length} discarded (${view.rejected
+            .map((r) => BLOB_REJECT_LABEL[r.reason])
+            .join(", ")})`}
+        ;{" "}
         {p
           ? `track at (${p.x.toFixed(0)}, ${p.y.toFixed(0)}) det-px, ⌀ ${p.d.toFixed(1)}${p.border ? ", cut by image edge" : ""}`
           : "track not detected in this frame"}
@@ -265,10 +323,12 @@ function FrameCanvas({
     ? { x: view.trace.measurement.cx, y: view.trace.measurement.cy }
     : view.point
       ? { x: toStored(view.point.x), y: toStored(view.point.y) }
-      : (view.trace?.predicted ?? nearestFocus(views, view, toStored));
+      : (view.trace?.predicted ??
+        nearestFocus(views, view, toStored) ??
+        biggestBlob(view, toStored));
   const crop =
     zoom && focus
-      ? cropAround(focus, Math.max(4 * seedD, 96), width, height)
+      ? cropAround(focus, Math.max(4 * seedD, 160), width, height)
       : null;
   const src = crop ?? { x: 0, y: 0, w: width, h: height };
   const canvasHeight = Math.round((CANVAS_WIDTH * src.h) / src.w);
@@ -323,6 +383,23 @@ function FrameCanvas({
       ctx.stroke();
     }
 
+    ctx.font = "bold 22px sans-serif";
+    for (const r of view.rejected) {
+      circle(
+        toStored(r.x),
+        toStored(r.y),
+        Math.max(r.minor, 2) * detScale,
+        COLOR.discarded,
+        2,
+        [4, 4],
+      );
+      ctx.fillStyle = COLOR.discarded;
+      ctx.fillText(
+        BLOB_REJECT_LABEL[r.reason],
+        X(toStored(r.x)) + 6,
+        Y(toStored(r.y)) - 6,
+      );
+    }
     for (const c of view.candidates) {
       circle(
         toStored(c.x),
@@ -389,6 +466,18 @@ function FrameCanvas({
       }}
     />
   );
+}
+
+function biggestBlob(
+  view: FrameView,
+  toStored: (v: number) => number,
+): { x: number; y: number } | null {
+  const all = [...view.candidates, ...view.rejected];
+  if (all.length === 0) return null;
+  const big = all.reduce((a, b) =>
+    b.major * b.minor > a.major * a.minor ? b : a,
+  );
+  return { x: toStored(big.x), y: toStored(big.y) };
 }
 
 function nearestFocus(
@@ -505,7 +594,8 @@ function Legend() {
   );
   return (
     <div style={styles.legend}>
-      {item(COLOR.candidate, "moving blob (detector)")}
+      {item(COLOR.candidate, "moving blob passed on (detector)")}
+      {item(COLOR.discarded, "blob discarded by the detector")}
       {item(COLOR.track, "track (dashed: cut by edge)")}
       {item(COLOR.predicted, "+ predicted path position")}
       {item(COLOR.measured, "disc measured at full res")}
@@ -583,6 +673,16 @@ const styles: Record<string, React.CSSProperties> = {
     height: 8,
     borderRadius: "50%",
   },
+  tabs: { display: "flex", gap: 4, flexWrap: "wrap", marginTop: "0.5rem" },
+  tab: {
+    padding: "0.35rem 0.7rem",
+    borderRadius: 999,
+    border: `1px solid ${colors.border}`,
+    background: "transparent",
+    color: colors.muted,
+    fontSize: "0.8rem",
+  },
+  tabOn: { color: colors.text, borderColor: colors.accent },
   legend: {
     display: "flex",
     flexWrap: "wrap",

@@ -1,4 +1,8 @@
-import type { Candidate, PassDetection } from "../detection/types";
+import type {
+  Candidate,
+  PassDetection,
+  RejectedBlob,
+} from "../detection/types";
 import type { DiscMeasurement } from "./measureDisc";
 import type { MarkerReading, SpinResult } from "./spin";
 
@@ -17,6 +21,7 @@ export interface PassPayload {
   // Debug mode only: the detector's candidates in each of `frames`
   // (detection-resolution coordinates).
   candidates?: Candidate[][];
+  rejectedBlobs?: RejectedBlob[][]; // blobs the detector discarded, and why
 }
 
 export interface AnalysisConfig {

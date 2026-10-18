@@ -12,6 +12,18 @@ export interface Candidate {
   border: boolean; // touches the image edge, so only partly visible
 }
 
+// Why the detector discarded a moving blob (reported in debug mode).
+export type BlobRejectReason =
+  "small" | "large" | "elongated" | "ragged" | "static";
+
+export interface RejectedBlob {
+  x: number;
+  y: number;
+  major: number;
+  minor: number;
+  reason: BlobRejectReason;
+}
+
 export interface TrackPoint {
   frame: number; // capture frame counter
   t: number; // seconds

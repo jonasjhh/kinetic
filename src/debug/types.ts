@@ -4,6 +4,7 @@ import type {
   PassPayload,
 } from "../analysis/types";
 import type { RejectCode, Rejection } from "../detection/passTracker";
+import type { BlobRejectReason } from "../detection/types";
 
 // Debug mode runs exactly the same pipeline as continuous mode; these are
 // the extra records it collects so each stage can be inspected.
@@ -12,7 +13,9 @@ import type { RejectCode, Rejection } from "../detection/passTracker";
 export interface DebugCapture {
   // "analyzed": the tracker accepted the track and the full analysis ran.
   // "rejectedTrack": the tracker turned it down; `rejection` says why.
-  kind: "analyzed" | "rejectedTrack";
+  // "snapshot": simply the last frames before Stop, with whatever the
+  // detector saw in them.
+  kind: "analyzed" | "rejectedTrack" | "snapshot";
   payload: PassPayload; // includes the detector's candidates per frame
   rejection: Rejection | null;
   outcome: PassOutcome | null;
@@ -26,6 +29,8 @@ export interface DebugStats {
   singletons: number; // blobs never linked to a second frame
   rejected: Partial<Record<RejectCode, number>>; // tracks of ≥2 detections
   accepted: number;
+  blobsDiscarded: Partial<Record<BlobRejectReason, number>>; // by the detector
+  backgroundResets: number; // the whole picture changed: the phone moved
 }
 
 export function emptyDebugStats(): DebugStats {
@@ -35,8 +40,18 @@ export function emptyDebugStats(): DebugStats {
     singletons: 0,
     rejected: {},
     accepted: 0,
+    blobsDiscarded: {},
+    backgroundResets: 0,
   };
 }
+
+export const BLOB_REJECT_LABEL: Record<BlobRejectReason, string> = {
+  small: "too small",
+  large: "too large",
+  elongated: "too long and thin",
+  ragged: "ragged, not disc-shaped",
+  static: "not moving",
+};
 
 export const REJECT_LABEL: Record<RejectCode, string> = {
   "too-few": "seen in too few frames",

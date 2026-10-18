@@ -32,7 +32,11 @@ the ground, camera up, and the disc flies over it. Android (Chrome) first.
   the track, the predicted path position, the full-resolution disc
   measurement and the spin marker. It also shows why the tracker or the
   analysis rejected a track, and counts for the whole session. If no throw
-  is accepted, it shows the longest track the tracker turned down.
+  is accepted, it shows the longest track the tracker turned down. While it
+  runs, the preview marks every moving blob: grey if passed on to the
+  tracker, red with the reason if the detector discarded it. "Stop and show
+  frames" always shows the last second before Stop, so you can see what the
+  detector saw even when nothing was tracked.
 
 ## Tests
 

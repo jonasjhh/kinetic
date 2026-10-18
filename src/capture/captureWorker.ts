@@ -5,7 +5,12 @@ import {
   trackerConfigFor,
   type Rejection,
 } from "../detection/passTracker";
-import type { Candidate, PassDetection, TrackPoint } from "../detection/types";
+import type {
+  Candidate,
+  PassDetection,
+  RejectedBlob,
+  TrackPoint,
+} from "../detection/types";
 import { emptyDebugStats, type DebugStats } from "../debug/types";
 import { boxDownsample, median } from "../vision/image";
 import { buildPassPayload, FrameRing } from "./frameRing";
@@ -81,10 +86,17 @@ let reportedError = false;
 let debugMode = false;
 let debugStats: DebugStats = emptyDebugStats();
 let bestRejectedPoints = 1;
-const candidateRing: { index: number; list: Candidate[] }[] = Array.from(
-  { length: RING_CAPACITY },
-  () => ({ index: -1, list: [] }),
-);
+const candidateRing: {
+  index: number;
+  list: Candidate[];
+  rejected: RejectedBlob[];
+}[] = Array.from({ length: RING_CAPACITY }, () => ({
+  index: -1,
+  list: [],
+  rejected: [],
+}));
+let resetsAtArm = 0;
+const SNAPSHOT_FRAMES = 30;
 
 const queue: VideoFrame[] = [];
 let draining = false;
@@ -108,6 +120,7 @@ scope.onmessage = (e: MessageEvent<CaptureCommand>) => {
       armedAnnounced = false;
       debugStats = emptyDebugStats();
       bestRejectedPoints = 1;
+      resetsAtArm = geometry?.detector.resets ?? 0;
       geometry?.detector.reset();
       geometry?.tracker.reset();
       break;
@@ -130,6 +143,10 @@ scope.onmessage = (e: MessageEvent<CaptureCommand>) => {
       break;
     case "debug":
       debugMode = msg.enabled;
+      if (geometry) geometry.detector.collectRejected = debugMode;
+      break;
+    case "snapshot":
+      postSnapshot();
       break;
     case "resetHealth":
       droppedFrames = 0;
@@ -174,6 +191,21 @@ async function processFrame(frame: VideoFrame) {
 
     boxDownsample(stored, g.width, g.detFactor, g.det, g.detWidth, g.detHeight);
     const candidates = g.detector.process(g.det);
+    if (debugMode) {
+      // Kept for every frame, armed or not, so Stop can show what the
+      // detector saw even when no track ever formed.
+      const slot = candidateRing[index % RING_CAPACITY];
+      slot.index = index;
+      slot.list = candidates;
+      slot.rejected = g.detector.lastRejected;
+      if (armed) {
+        debugStats.backgroundResets = g.detector.resets - resetsAtArm;
+        for (const r of g.detector.lastRejected) {
+          debugStats.blobsDiscarded[r.reason] =
+            (debugStats.blobsDiscarded[r.reason] ?? 0) + 1;
+        }
+      }
+    }
 
     if (armed && g.detector.warmedUp) {
       if (!armedAnnounced) {
@@ -181,9 +213,6 @@ async function processFrame(frame: VideoFrame) {
         post({ type: "armed" });
       }
       if (debugMode) {
-        const slot = candidateRing[index % RING_CAPACITY];
-        slot.index = index;
-        slot.list = candidates;
         debugStats.framesSeen++;
         debugStats.candidatesSeen += candidates.length;
       }
@@ -214,6 +243,16 @@ async function processFrame(frame: VideoFrame) {
         y: (c.y + 0.5) / g.detHeight,
         d: (c.border ? c.major : c.minor) / g.detWidth,
       }));
+      if (debugMode) {
+        for (const r of g.detector.lastRejected.slice(0, 6)) {
+          blobs.push({
+            x: (r.x + 0.5) / g.detWidth,
+            y: (r.y + 0.5) / g.detHeight,
+            d: Math.max(r.minor, 2) / g.detWidth,
+            rejected: r.reason,
+          });
+        }
+      }
       post({ type: "overlay", blobs });
     }
 
@@ -290,6 +329,7 @@ function ensureGeometry(rawWidth: number, rawHeight: number): Geometry {
     ),
   };
   geometry.tracker.onRejected = onTrackRejected;
+  geometry.detector.collectRejected = debugMode;
   armedAnnounced = false;
   return geometry;
 }
@@ -308,7 +348,10 @@ function emitPass(g: Geometry, pass: Parameters<typeof buildPassPayload>[1]) {
     ...payload.frames.map((f) => f.data.buffer as ArrayBuffer),
     ...payload.backgroundFrames.map((b) => b.buffer as ArrayBuffer),
   ];
-  if (debugMode) payload.candidates = candidatesFor(payload);
+  if (debugMode) {
+    payload.candidates = candidatesFor(payload);
+    payload.rejectedBlobs = rejectedBlobsFor(payload);
+  }
   const request: AnalyzeRequest = {
     type: "analyze",
     payload,
@@ -322,6 +365,59 @@ function candidatesFor(payload: { frames: { frameIndex: number }[] }) {
     const slot = candidateRing[f.frameIndex % RING_CAPACITY];
     return slot.index === f.frameIndex ? slot.list : [];
   });
+}
+
+function rejectedBlobsFor(payload: { frames: { frameIndex: number }[] }) {
+  return payload.frames.map((f) => {
+    const slot = candidateRing[f.frameIndex % RING_CAPACITY];
+    return slot.index === f.frameIndex ? slot.rejected : [];
+  });
+}
+
+// Debug: the last ~second of frames, regardless of whether anything was
+// tracked, with the detector's accepted and discarded blobs.
+function postSnapshot() {
+  const g = geometry;
+  if (!g) return;
+  const frames: { t: number; frameIndex: number; data: Uint8Array }[] = [];
+  for (let i = frameCounter - SNAPSHOT_FRAMES; i < frameCounter; i++) {
+    const f = i >= 0 ? g.ring.get(i) : null;
+    if (f) frames.push({ t: f.t, frameIndex: i, data: f.data.slice() });
+  }
+  if (frames.length === 0) return;
+  const payload = {
+    id: 0,
+    width: g.width,
+    height: g.height,
+    detScale: g.detFactor,
+    frames,
+    backgroundFrames: [],
+    detection: {
+      points: [],
+      firstFrame: frames[0].frameIndex,
+      lastFrame: frames[frames.length - 1].frameIndex,
+      diameterPx: 0,
+      diametersPerSecond: 0,
+    },
+    framePeriodUs: framePeriodUs(),
+  };
+  post(
+    {
+      type: "debugCapture",
+      capture: {
+        kind: "snapshot",
+        payload: {
+          ...payload,
+          candidates: candidatesFor(payload),
+          rejectedBlobs: rejectedBlobsFor(payload),
+        },
+        rejection: null,
+        outcome: null,
+        trace: null,
+      },
+    },
+    frames.map((f) => f.data.buffer as ArrayBuffer),
+  );
 }
 
 // Every finished track the tracker turns down is counted; the frames of
@@ -353,6 +449,7 @@ function onTrackRejected(points: TrackPoint[], rejection: Rejection) {
     framePeriodUs(),
   );
   payload.candidates = candidatesFor(payload);
+  payload.rejectedBlobs = rejectedBlobsFor(payload);
   post(
     {
       type: "debugCapture",

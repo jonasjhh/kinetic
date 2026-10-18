@@ -156,6 +156,11 @@ const STEPS: Step[] = [
           </li>
         </ul>
         Pick the phone up any time to see every throw.
+        <p style={{ margin: "0.5rem 0 0" }}>
+          <b>Trying it indoors?</b> Choose <b>Debug</b>, hold the phone, and
+          wave the disc up and down the screen (along the long side) about 50 cm
+          away. Debug mode shows every frame it saw afterwards.
+        </p>
       </>
     ),
     art: (

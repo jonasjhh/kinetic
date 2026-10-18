@@ -18,6 +18,10 @@ export interface PassPayload {
   backgroundFrames: Uint8Array[];
   detection: PassDetection; // detection-resolution coordinates
   framePeriodUs: number | null;
+  // Hand-held phone: camera shake accumulated up to each frame (stored px),
+  // as measured by the detector. Absent in older recordings.
+  cameraShift?: { x: number; y: number }[];
+  backgroundShift?: { x: number; y: number }[];
   // Debug mode only: the detector's candidates in each of `frames`
   // (detection-resolution coordinates).
   candidates?: Candidate[][];

@@ -191,6 +191,11 @@ async function processFrame(frame: VideoFrame) {
 
     boxDownsample(stored, g.width, g.detFactor, g.det, g.detWidth, g.detHeight);
     const candidates = g.detector.process(g.det);
+    const shake = g.detector.cumulativeShift;
+    g.ring.commit(index, t, {
+      x: shake.x * g.detFactor,
+      y: shake.y * g.detFactor,
+    });
     if (debugMode) {
       // Kept for every frame, armed or not, so Stop can show what the
       // detector saw even when no track ever formed.
@@ -305,7 +310,8 @@ function ensureGeometry(rawWidth: number, rawHeight: number): Geometry {
   const height = Math.floor(rawHeight / storeFactor);
   const detFactor = Math.max(
     1,
-    Math.round(Math.max(width, height) / DETECTION_LONG_SIDE),
+    // Rounded up, so the detection image never exceeds ~320 px a side.
+    Math.ceil(Math.max(width, height) / DETECTION_LONG_SIDE - 0.1),
   );
   const detWidth = Math.floor(width / detFactor);
   const detHeight = Math.floor(height / detFactor);

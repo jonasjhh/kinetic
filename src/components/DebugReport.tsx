@@ -285,7 +285,11 @@ function FrameDetails({ view }: { view: FrameView }) {
           {!t.predicted
             ? "path is outside the image here"
             : m
-              ? `disc ⌀ ${m.diameter.toFixed(1)} px${m.border ? " (cut by edge)" : ""}, ${
+              ? `disc ⌀ ${m.diameter.toFixed(1)} px${m.border ? " (cut by edge)" : ""}${
+                  m.attached
+                    ? " (found by its rim: hand/arm attached or parts blending into the background)"
+                    : ""
+                }, ${
                   t.onPath ? "on the path" : "OFF the path"
                 }${t.usedForSpeed ? ", used for speed" : ", not used"}`
               : t.fullyInView

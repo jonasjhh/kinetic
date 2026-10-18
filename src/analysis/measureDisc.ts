@@ -3,12 +3,20 @@ import {
   type BlobStats,
   type LabelBuffers,
 } from "../vision/components";
+import { outlinePoints, ransacCircle } from "../vision/circleFit";
 import { otsuThreshold } from "../vision/image";
+import { inscribedCircle } from "../vision/inscribed";
 import { shapeFromSums, widthAcross, type Shape } from "../vision/shape";
 
 const MIN_THRESHOLD = 14;
 const MIN_PIXELS = 20;
 const MIN_CIRCLE_POINTS = 12;
+// A clean disc's width across its motion matches its rim circle. Wider:
+// a hand or arm is attached. Narrower: the disc blends into a similar-
+// looking background in places, taking bites out of the silhouette. In
+// both cases the rim circle is the disc.
+const CLEAN_WIDTH_TOLERANCE = 0.12;
+const MIN_RIM_COVERAGE = 0.4;
 
 export interface DiscMeasurement {
   cx: number;
@@ -17,6 +25,16 @@ export interface DiscMeasurement {
   diameter: number; // width across the motion direction (blur-free)
   border: boolean; // disc cut off by the image edge
   circle: { cx: number; cy: number; r: number } | null; // only for border frames
+  // The silhouette isn't a clean disc (a hand or arm attached, or parts
+  // blending into the background); the disc was found by fitting a circle
+  // to its visible rim instead.
+  attached: boolean;
+}
+
+/** Frame content offset relative to the background image (camera shake). */
+export interface Offset {
+  x: number;
+  y: number;
 }
 
 export interface MeasureBuffers {
@@ -46,6 +64,7 @@ export function measureDisc(
   seed: Seed,
   motion: { x: number; y: number },
   buffers: MeasureBuffers,
+  offset: Offset = { x: 0, y: 0 },
 ): DiscMeasurement | null {
   let half = Math.ceil(seed.major / 2 + 0.75 * seed.d + 6);
   // If the silhouette runs into the search window's edge (seed too small,
@@ -60,6 +79,7 @@ export function measureDisc(
       motion,
       buffers,
       half,
+      offset,
     );
     if (result !== "clipped") return result;
     half = Math.ceil(half * 1.7);
@@ -76,7 +96,17 @@ function measureInWindow(
   motion: { x: number; y: number },
   buffers: MeasureBuffers,
   half: number,
+  offset: Offset,
 ): DiscMeasurement | null | "clipped" {
+  // Background pixel matching frame pixel i (the background is aligned to
+  // a reference frame; this frame is shifted from it by `offset`). Where
+  // the background doesn't cover the frame, assume no difference.
+  const diffAt = (x: number, y: number) => {
+    const bx = x - offset.x;
+    const by = y - offset.y;
+    if (bx < 0 || by < 0 || bx >= width || by >= height) return 0;
+    return Math.abs(frame[y * width + x] - background[by * width + bx]);
+  };
   const rect = {
     x0: Math.max(0, Math.floor(seed.x - half)),
     y0: Math.max(0, Math.floor(seed.y - half)),
@@ -89,15 +119,13 @@ function measureInWindow(
   histogram.fill(0);
   for (let y = rect.y0; y <= rect.y1; y++) {
     for (let x = rect.x0; x <= rect.x1; x++) {
-      const i = y * width + x;
-      histogram[Math.abs(frame[i] - background[i])]++;
+      histogram[diffAt(x, y)]++;
     }
   }
   const threshold = Math.max(MIN_THRESHOLD, otsuThreshold(histogram));
   for (let y = rect.y0; y <= rect.y1; y++) {
     for (let x = rect.x0; x <= rect.x1; x++) {
-      const i = y * width + x;
-      mask[i] = Math.abs(frame[i] - background[i]) > threshold ? 1 : 0;
+      mask[y * width + x] = diffAt(x, y) > threshold ? 1 : 0;
     }
   }
 
@@ -105,25 +133,48 @@ function measureInWindow(
     minPixels: MIN_PIXELS,
     rect,
   });
-  const reach = seed.d + seed.major / 2;
-  let best: BlobStats | null = null;
-  for (const blob of blobs) {
-    const bx = blob.sumX / blob.count;
-    const by = blob.sumY / blob.count;
-    if (Math.hypot(bx - seed.x, by - seed.y) > reach) continue;
-    if (!best || blob.count > best.count) best = blob;
+  // Where the disc blends into the background its silhouette can split
+  // into fragments. Take every fragment overlapping the expected disc —
+  // its box contains the expected centre, or its centre is within ¾ of a
+  // diameter — rather than the single biggest blob nearby (which can be
+  // the arm holding it). Failing that, the biggest blob within reach.
+  const overlapping = blobs.filter((b) => {
+    const contains =
+      seed.x >= b.minX &&
+      seed.x <= b.maxX &&
+      seed.y >= b.minY &&
+      seed.y <= b.maxY;
+    const near =
+      Math.hypot(b.sumX / b.count - seed.x, b.sumY / b.count - seed.y) <
+      0.75 * seed.d;
+    return contains || near;
+  });
+  let chosen = overlapping;
+  if (chosen.length === 0) {
+    const reach = seed.d + seed.major / 2;
+    let biggest: BlobStats | null = null;
+    for (const blob of blobs) {
+      const bx = blob.sumX / blob.count;
+      const by = blob.sumY / blob.count;
+      if (Math.hypot(bx - seed.x, by - seed.y) > reach) continue;
+      if (!biggest || blob.count > biggest.count) biggest = blob;
+    }
+    if (!biggest) return null;
+    chosen = [biggest];
   }
-  if (!best) return null;
-  if (
+  const best = {
+    minX: Math.min(...chosen.map((b) => b.minX)),
+    maxX: Math.max(...chosen.map((b) => b.maxX)),
+    minY: Math.min(...chosen.map((b) => b.minY)),
+    maxY: Math.max(...chosen.map((b) => b.maxY)),
+  };
+  const blobClipped =
     (best.minX === rect.x0 && rect.x0 > 0) ||
     (best.minY === rect.y0 && rect.y0 > 0) ||
     (best.maxX === rect.x1 && rect.x1 < width - 1) ||
-    (best.maxY === rect.y1 && rect.y1 < height - 1)
-  ) {
-    return "clipped";
-  }
+    (best.maxY === rect.y1 && rect.y1 < height - 1);
 
-  const region = fillHoles(mask, width, best);
+  const region = fillHoles(mask, width, chosen, best);
   const shape = shapeFromSums(
     region.count,
     region.sumX,
@@ -138,13 +189,86 @@ function measureInWindow(
     best.maxX === width - 1 ||
     best.maxY === height - 1;
 
+  const widthAcrossMotion = widthAcross(shape, motion.x, motion.y);
+  const rim = rimCircle(region, width, height);
+  const attached =
+    !!rim &&
+    Math.abs(widthAcrossMotion / (2 * rim.r) - 1) > CLEAN_WIDTH_TOLERANCE;
+
+  // Not a clean disc, and no round rim could be fitted: whatever this is
+  // (a chunk of an arm, a shadow), it isn't a disc to measure.
+  if (attached && rim && !rim.fromRim) return null;
+
+  if (attached && rim) {
+    // Not a clean silhouette: the disc is the rim circle. Only the circle
+    // has to fit inside the search window, not the arm holding it.
+    const circleClipped =
+      (rim.cx - rim.r <= rect.x0 && rect.x0 > 0) ||
+      (rim.cy - rim.r <= rect.y0 && rect.y0 > 0) ||
+      (rim.cx + rim.r >= rect.x1 && rect.x1 < width - 1) ||
+      (rim.cy + rim.r >= rect.y1 && rect.y1 < height - 1);
+    if (circleClipped) return "clipped";
+    const cut =
+      rim.cx - rim.r < 1 ||
+      rim.cy - rim.r < 1 ||
+      rim.cx + rim.r > width - 2 ||
+      rim.cy + rim.r > height - 2;
+    return {
+      cx: rim.cx,
+      cy: rim.cy,
+      shape,
+      diameter: 2 * rim.r,
+      border: cut,
+      circle: cut ? { cx: rim.cx, cy: rim.cy, r: rim.r } : null,
+      attached: true,
+    };
+  }
+
+  if (blobClipped) return "clipped";
   return {
     cx: shape.cx,
     cy: shape.cy,
     shape,
-    diameter: widthAcross(shape, motion.x, motion.y),
+    diameter: widthAcrossMotion,
     border,
     circle: border ? fitBoundaryCircle(region, width, height) : null,
+    attached: false,
+  };
+}
+
+// The disc's circle from its visible rim (robust to anything attached and
+// to stretches where it blends into the background), falling back to the
+// largest inscribed circle. Image coordinates.
+function rimCircle(
+  region: FilledRegion,
+  width: number,
+  height: number,
+): { cx: number; cy: number; r: number; fromRim: boolean } | null {
+  const inscribed = inscribedCircle(region.inside, region.w, region.h);
+  if (!inscribed) return null;
+  const outline = outlinePoints(
+    region.inside,
+    region.w,
+    region.h,
+    region.x0,
+    region.y0,
+    width,
+    height,
+  );
+  const fit = ransacCircle(outline.xs, outline.ys, {
+    minR: inscribed.r * 0.9,
+    maxR: Math.max(width, height),
+    tolerance: 2,
+    iterations: 150,
+    seed: region.x0 * 7919 + region.y0,
+  });
+  if (fit && fit.coverage >= MIN_RIM_COVERAGE)
+    return { cx: fit.cx, cy: fit.cy, r: fit.r, fromRim: true };
+  return {
+    cx: inscribed.cx + region.x0,
+    cy: inscribed.cy + region.y0,
+    r: inscribed.r,
+    fromRim: false,
   };
 }
 
@@ -168,35 +292,38 @@ interface FilledRegion {
 function fillHoles(
   mask: Uint8Array,
   width: number,
-  blob: BlobStats,
+  blobs: BlobStats[],
+  box: { minX: number; maxX: number; minY: number; maxY: number },
 ): FilledRegion {
-  const x0 = blob.minX - 1;
-  const y0 = blob.minY - 1;
-  const w = blob.maxX - blob.minX + 3;
-  const h = blob.maxY - blob.minY + 3;
-  // Re-flood just the chosen blob (8-connected, like findBlobs) so other
-  // foreground pixels inside its bounding box aren't mistaken for it.
+  const x0 = box.minX - 1;
+  const y0 = box.minY - 1;
+  const w = box.maxX - box.minX + 3;
+  const h = box.maxY - box.minY + 3;
+  // Re-flood just the chosen blobs (8-connected, like findBlobs) so other
+  // foreground pixels inside the bounding box aren't mistaken for them.
   const own = new Uint8Array(w * h);
   const toLocal = (x: number, y: number) => (y - y0) * w + (x - x0);
-  const blobStack: number[] = [blob.start];
-  own[toLocal(blob.start % width, Math.floor(blob.start / width))] = 1;
-  while (blobStack.length) {
-    const idx = blobStack.pop()!;
-    const x = idx % width;
-    const y = (idx - x) / width;
-    for (let ny = y - 1; ny <= y + 1; ny++) {
-      for (let nx = x - 1; nx <= x + 1; nx++) {
-        if (
-          nx < blob.minX ||
-          nx > blob.maxX ||
-          ny < blob.minY ||
-          ny > blob.maxY
-        )
-          continue;
-        const local = toLocal(nx, ny);
-        if (own[local] || !mask[ny * width + nx]) continue;
-        own[local] = 1;
-        blobStack.push(ny * width + nx);
+  for (const blob of blobs) {
+    const blobStack: number[] = [blob.start];
+    own[toLocal(blob.start % width, Math.floor(blob.start / width))] = 1;
+    while (blobStack.length) {
+      const idx = blobStack.pop()!;
+      const x = idx % width;
+      const y = (idx - x) / width;
+      for (let ny = y - 1; ny <= y + 1; ny++) {
+        for (let nx = x - 1; nx <= x + 1; nx++) {
+          if (
+            nx < blob.minX ||
+            nx > blob.maxX ||
+            ny < blob.minY ||
+            ny > blob.maxY
+          )
+            continue;
+          const local = toLocal(nx, ny);
+          if (own[local] || !mask[ny * width + nx]) continue;
+          own[local] = 1;
+          blobStack.push(ny * width + nx);
+        }
       }
     }
   }

@@ -11,11 +11,11 @@ export interface TrackerConfig {
   discDiameterM: number;
 }
 
-// 2 m/s is far below any real throw, but lets a disc moved by hand be
-// tracked when testing.
+// 0.5 m/s is far below any real throw, but lets a disc waved slowly by
+// hand be tracked when testing.
 export function trackerConfigFor(
   discDiameterM: number,
-  minSpeedMps = 2,
+  minSpeedMps = 0.5,
   maxSpeedMps = 45,
 ): TrackerConfig {
   return {
@@ -41,6 +41,11 @@ const EDGE_EXTRAPOLATION_FRAMES = 1.5;
 // (the chord through the image along the track). Short chains of random
 // blobs, fast or slow, don't.
 const MIN_CHORD_FRACTION = 0.4;
+// ...across a real stretch of the view, not just clipping a corner.
+const MIN_CHORD_DIAMETERS = 6;
+// Tracks that start or end inside the picture (a disc waved by hand).
+const MIN_POINTS_IN_VIEW = 4;
+const MIN_NET_DIAMETERS_IN_VIEW = 0.4;
 const MAX_TRACK_POINTS = 40;
 const SIZE_RATIO_MIN = 0.65;
 const SIZE_RATIO_MAX = 1.55;
@@ -56,7 +61,8 @@ const ACCEPT_SIZE_SPREAD = 1.3;
 // miss tolerance above is for a single bad frame, not a habit.
 const MAX_GAPS_PER_TRACK = 1;
 const ACCEPT_MAX_RMS_DIAMETERS = 0.25;
-const ACCEPT_MIN_NET_DIAMETERS = 0.8;
+// Crossing throws travel far more than this anyway (see the chord rules).
+const ACCEPT_MIN_NET_DIAMETERS = 0.4;
 
 interface Track {
   points: TrackPoint[];
@@ -68,7 +74,7 @@ interface Track {
 function candidateDiameter(c: Candidate): number {
   // A blob cut off by the image edge has a shrunken minor axis; its
   // longest extent is a better stand-in for the diameter.
-  return c.border ? c.major : c.minor;
+  return c.border ? Math.max(c.minor, Math.min(c.major, 2 * c.minor)) : c.minor;
 }
 
 function trackDiameter(points: TrackPoint[]): number {
@@ -239,7 +245,10 @@ export class PassTracker {
       );
     const gaps =
       points[points.length - 1].frame - points[0].frame + 1 - points.length;
-    if (gaps > MAX_GAPS_PER_TRACK)
+    // A three-frame track has no slack: a real pass that short is seen in
+    // consecutive frames.
+    const allowedGaps = points.length > MIN_POINTS ? MAX_GAPS_PER_TRACK : 0;
+    if (gaps > allowedGaps)
       return reject("gaps", `${gaps} missed frames inside the track`);
     const full = points.filter((p) => !p.border);
     if (full.length === 0) return reject("never-full", "never fully in view");
@@ -292,22 +301,38 @@ export class PassTracker {
       reachesEdge(first.t - EDGE_EXTRAPOLATION_FRAMES * frameDt);
     const left =
       last.border || reachesEdge(last.t + EDGE_EXTRAPOLATION_FRAMES * frameDt);
-    if (!entered)
-      return reject("appeared-mid", "appeared in the middle of the image");
-    if (!left)
-      return reject("vanished-mid", "vanished in the middle of the image");
-
     const chord = this.chordLength(
       (first.x + last.x) / 2,
       (first.y + last.y) / 2,
       fx.slope,
       fy.slope,
     );
-    if (net < MIN_CHORD_FRACTION * chord)
-      return reject(
-        "short-path",
-        "covered too little of its path across the image",
-      );
+    const crossedView =
+      entered &&
+      left &&
+      net >= MIN_CHORD_FRACTION * chord &&
+      chord >= MIN_CHORD_DIAMETERS * diameter;
+
+    // Two ways to qualify. A throw crosses the view (needs only 3 frames,
+    // which a fast throw at 30 fps may be limited to). A disc waved by hand
+    // starts and stops inside the picture, so instead it must be seen in
+    // more consecutive frames, which chance alignments of noise are not.
+    const steadyInView =
+      points.length >= MIN_POINTS_IN_VIEW &&
+      net >= MIN_NET_DIAMETERS_IN_VIEW * diameter;
+    if (!crossedView && !steadyInView) {
+      if (points.length < MIN_POINTS_IN_VIEW) {
+        if (!entered)
+          return reject("appeared-mid", "appeared in the middle of the image");
+        if (!left)
+          return reject("vanished-mid", "vanished in the middle of the image");
+        return reject(
+          "short-path",
+          "covered too little of its path across the image",
+        );
+      }
+      return reject("barely-moved", "moved less than 0.4 of its diameter");
+    }
 
     return {
       ok: true,

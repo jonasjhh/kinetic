@@ -38,6 +38,13 @@ the ground, camera up, and the disc flies over it. Android (Chrome) first.
   frames" always shows the last second before Stop, so you can see what the
   detector saw even when nothing was tracked.
 
+The phone can also be held in the hand for testing indoors. Camera shake is
+measured each frame and compensated for, the background model is a
+shake-aligned per-pixel median of recent frames, and the disc is found by
+fitting a circle to its visible rim, so a hand or arm attached to it, or
+parts blending into the background, don't throw the measurement off. Wave
+the disc along the phone's long side, about 50 cm or more away.
+
 ## Tests
 
     pnpm test

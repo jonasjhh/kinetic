@@ -59,7 +59,7 @@ export function SetupChecks({
       detail:
         dropRatio < 0.01
           ? `No gaps (${health.processingMs.toFixed(1)} ms/frame)`
-          : `${health.droppedFrames} frames dropped — close other apps; the phone may be overheating.`,
+          : `${health.droppedFrames} frames dropped; analysis takes ${health.processingMs.toFixed(1)} ms per frame (budget ${(1000 / Math.max(health.fps, 1)).toFixed(0)} ms) at ${health.width}×${health.height}.`,
     });
   }
 

@@ -59,9 +59,12 @@ export function runPipeline(
     // Disc motion is expressed relative to passStartS.
     const frame = renderer.render(tCapture - passStartS);
     ring.slotFor(i).set(frame);
-    ring.commit(i, Math.round(tCapture * 1e6));
     boxDownsample(frame, scene.width, factor, det, detW, detH);
     const candidates = detector.process(det);
+    ring.commit(i, Math.round(tCapture * 1e6), {
+      x: detector.cumulativeShift.x * factor,
+      y: detector.cumulativeShift.y * factor,
+    });
     if (!detector.warmedUp) continue;
     for (const pass of tracker.update(i, tCapture, candidates)) {
       passes.push(pass);

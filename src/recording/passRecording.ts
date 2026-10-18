@@ -41,6 +41,8 @@ export function encodeRecording(recording: PassRecording): ArrayBuffer {
       detScale: payload.detScale,
       detection: payload.detection,
       framePeriodUs: payload.framePeriodUs,
+      cameraShift: payload.cameraShift,
+      backgroundShift: payload.backgroundShift,
       frames: payload.frames.map((f) => ({
         t: f.t,
         frameIndex: f.frameIndex,
@@ -99,6 +101,8 @@ export function decodeRecording(buffer: ArrayBuffer): PassRecording {
       detScale: meta.detScale,
       detection: meta.detection,
       framePeriodUs: meta.framePeriodUs,
+      cameraShift: meta.cameraShift,
+      backgroundShift: meta.backgroundShift,
       frames,
       backgroundFrames,
     },

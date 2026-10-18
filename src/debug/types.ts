@@ -48,8 +48,8 @@ export function emptyDebugStats(): DebugStats {
 export const BLOB_REJECT_LABEL: Record<BlobRejectReason, string> = {
   small: "too small",
   large: "too large",
-  elongated: "too long and thin",
-  ragged: "ragged, not disc-shaped",
+  elongated: "long shape, not a disc",
+  irregular: "not round",
   static: "not moving",
 };
 

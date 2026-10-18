@@ -29,6 +29,15 @@ export interface SceneConfig {
   // Things a phone lying still still sees: frame-to-frame brightness
   // jitter, rolling light-flicker bands, and small twinkling specks
   // (sensor noise clusters, leaves, insects).
+  // Hand-held testing: a cluttered room instead of sky, camera shake, an
+  // arm holding the disc, and motion that starts and stops in view.
+  room: boolean;
+  shakePx: number; // amplitude of the camera shake, px
+  armWidthM: number | null; // arm from the disc to the bottom image edge
+  moveDurationS: number | null; // disc moves only for t in [0, this]
+  // Back-and-forth wave along y instead of straight-line motion:
+  // y(t) = start.y + amplitude·sin(2π·hz·t).
+  wave: { amplitudeM: number; hz: number; axis?: "x" | "y" } | null;
   clutter: {
     gainJitter: number; // ± fraction per frame
     bandAmplitude: number; // ± fraction
@@ -57,6 +66,11 @@ export function defaultScene(
     noise: 3,
     seed: 1,
     distractor: null,
+    room: false,
+    shakePx: 0,
+    armWidthM: null,
+    moveDurationS: null,
+    wave: null,
     clutter: null,
     ...overrides,
   };
@@ -73,48 +87,137 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+const MARGIN = 48; // background is rendered larger so shake stays in bounds
+
 export class SceneRenderer {
   private config: SceneConfig;
   private base: Float32Array;
+  private baseWidth: number;
   private random: () => number;
 
   constructor(config: SceneConfig) {
     this.config = config;
     this.random = mulberry32(config.seed);
-    const { width, height } = config;
-    // Sky: vertical gradient plus soft cloud texture.
+    const width = config.width + 2 * MARGIN;
+    const height = config.height + 2 * MARGIN;
+    this.baseWidth = width;
     this.base = new Float32Array(width * height);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const cloud =
-          10 * Math.sin(x / 37 + y / 53) * Math.cos(y / 29 - x / 71) +
-          6 * Math.sin((x + 2 * y) / 19);
-        this.base[y * width + x] = 165 + (25 * y) / height + cloud;
+    if (config.room) {
+      // A room: flat walls with hard-edged objects (furniture, frames,
+      // a bright window) — the worst case for camera shake.
+      const rnd = mulberry32(config.seed + 1000);
+      this.base.fill(120);
+      for (let n = 0; n < 40; n++) {
+        const w = 10 + rnd() * 120;
+        const h = 10 + rnd() * 160;
+        const x0 = rnd() * (width - w);
+        const y0 = rnd() * (height - h);
+        const v = 30 + rnd() * 200;
+        for (let y = Math.floor(y0); y < y0 + h; y++) {
+          for (let x = Math.floor(x0); x < x0 + w; x++) {
+            this.base[y * width + x] = v;
+          }
+        }
+      }
+    } else {
+      // Sky: vertical gradient plus soft cloud texture.
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const cloud =
+            10 * Math.sin(x / 37 + y / 53) * Math.cos(y / 29 - x / 71) +
+            6 * Math.sin((x + 2 * y) / 19);
+          this.base[y * width + x] = 165 + (25 * y) / height + cloud;
+        }
       }
     }
+  }
+
+  /** Camera shake offset at time t: everything in view moves by this. */
+  shake(t: number): { x: number; y: number } {
+    const a = this.config.shakePx;
+    if (!a) return { x: 0, y: 0 };
+    return {
+      x:
+        a *
+        (0.7 * Math.sin(2 * Math.PI * 1.3 * t) +
+          0.3 * Math.sin(2 * Math.PI * 4.7 * t + 1)),
+      y:
+        a *
+        (0.7 * Math.sin(2 * Math.PI * 1.1 * t + 2) +
+          0.3 * Math.sin(2 * Math.PI * 3.9 * t)),
+    };
+  }
+
+  private discPosition(ts: number) {
+    const c = this.config;
+    const tm =
+      c.moveDurationS === null
+        ? ts
+        : Math.min(Math.max(ts, 0), c.moveDurationS);
+    const swing = c.wave
+      ? c.wave.amplitudeM * Math.sin(2 * Math.PI * c.wave.hz * ts)
+      : 0;
+    const alongX = c.wave?.axis === "x";
+    return {
+      X: c.start.x + (c.wave ? (alongX ? swing : 0) : c.velocity.x * tm),
+      Y: c.start.y + (c.wave ? (alongX ? 0 : swing) : c.velocity.y * tm),
+      Z: c.start.z + c.velocity.z * tm,
+    };
   }
 
   /** Frame whose exposure starts at time t (seconds). */
   render(t: number): Uint8Array {
     const c = this.config;
     const { width, height } = c;
-    const out = new Float32Array(this.base);
+    const out = new Float32Array(width * height);
+    const j = this.shake(t);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        // Bilinear sample of the background shifted by the shake.
+        const bx = x + MARGIN - j.x;
+        const by = y + MARGIN - j.y;
+        const x0 = Math.floor(bx);
+        const y0 = Math.floor(by);
+        const fx = bx - x0;
+        const fy = by - y0;
+        const i = y0 * this.baseWidth + x0;
+        const b = this.base;
+        out[y * width + x] =
+          (b[i] * (1 - fx) + b[i + 1] * fx) * (1 - fy) +
+          (b[i + this.baseWidth] * (1 - fx) + b[i + this.baseWidth + 1] * fx) *
+            fy;
+      }
+    }
 
     const subSamples = 8;
     const R = c.discDiameterM / 2;
     const discs = [];
     for (let s = 0; s < subSamples; s++) {
       const ts = t + ((s + 0.5) / subSamples) * c.exposureS;
-      const X = c.start.x + c.velocity.x * ts;
-      const Y = c.start.y + c.velocity.y * ts;
-      const Z = c.start.z + c.velocity.z * ts;
+      const { X, Y, Z } = this.discPosition(ts);
+      const js = this.shake(ts);
       discs.push({
-        u: (width - 1) / 2 + (c.focalLengthPx * X) / Z,
-        v: (height - 1) / 2 + (c.focalLengthPx * Y) / Z,
+        u: (width - 1) / 2 + (c.focalLengthPx * X) / Z + js.x,
+        v: (height - 1) / 2 + (c.focalLengthPx * Y) / Z + js.y,
         r: (c.focalLengthPx * R) / Z,
         theta: 2 * Math.PI * c.spinRps * ts,
         halfStripPx: (c.focalLengthPx * c.markerWidthM) / 2 / Z,
       });
+    }
+
+    if (c.armWidthM !== null) {
+      // Arm from the disc centre straight down to the image edge.
+      const d = discs[discs.length >> 1];
+      const half = (c.focalLengthPx * c.armWidthM) / 2 / this.discPosition(t).Z;
+      for (let y = Math.max(0, Math.floor(d.v)); y < height; y++) {
+        for (
+          let x = Math.max(0, Math.floor(d.u - half));
+          x < Math.min(width, d.u + half);
+          x++
+        ) {
+          out[y * width + x] = 150;
+        }
+      }
     }
 
     const minU = Math.max(

@@ -207,9 +207,10 @@ export function ScanScreen({
         <div style={styles.live}>
           <p style={styles.liveHelp}>
             Grey circles: moving blobs passed to the tracker. Red: blobs the
-            detector discarded, with the reason. Testing by hand? Hold the disc
-            by the rim with your fingertips — your hand and arm otherwise join
-            it into one big blob — and keep the phone still.
+            detector discarded, with the reason. Testing by hand: holding the
+            phone is fine. Wave the disc up and down the screen (along the
+            phone's long side), about 50 cm or more from the camera — sideways
+            it fills too much of the narrow picture to be tracked.
           </p>
           {pipeline.debugStats && <StatsTable stats={pipeline.debugStats} />}
         </div>

@@ -14,7 +14,7 @@ export interface Candidate {
 
 // Why the detector discarded a moving blob (reported in debug mode).
 export type BlobRejectReason =
-  "small" | "large" | "elongated" | "ragged" | "static";
+  "small" | "large" | "elongated" | "irregular" | "static";
 
 export interface RejectedBlob {
   x: number;

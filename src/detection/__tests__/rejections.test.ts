@@ -38,7 +38,9 @@ describe("tracker rejection reasons", () => {
   });
 
   it("says when a track starts in the middle of the image", () => {
-    const ys = [140, 160, 180, 200, 220, 240, 260, 280, 300, 316];
+    // Three detections starting mid-image: too few for a track that
+    // doesn't cross the view (a waved disc needs four).
+    const ys = [140, 170, 200];
     const { accepted, rejections } = run(ys.map((y) => [90, y]));
     expect(accepted).toBe(0);
     expect(rejections.map((r) => r.code)).toContain("appeared-mid");

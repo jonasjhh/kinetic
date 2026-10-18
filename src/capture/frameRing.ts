@@ -5,6 +5,8 @@ interface Slot {
   data: Uint8Array;
   t: number; // µs
   index: number; // capture frame counter, -1 = empty
+  // Camera shake accumulated up to this frame, stored px (hand-held).
+  shift: { x: number; y: number };
 }
 
 // Fixed-size ring of greyscale frames, allocated once. The most recent
@@ -23,6 +25,7 @@ export class FrameRing {
       data: new Uint8Array(width * height),
       t: 0,
       index: -1,
+      shift: { x: 0, y: 0 },
     }));
   }
 
@@ -31,13 +34,16 @@ export class FrameRing {
     return this.slots[index % this.slots.length].data;
   }
 
-  commit(index: number, t: number): void {
+  commit(index: number, t: number, shift = { x: 0, y: 0 }): void {
     const slot = this.slots[index % this.slots.length];
     slot.index = index;
     slot.t = t;
+    slot.shift = { x: shift.x, y: shift.y };
   }
 
-  get(index: number): { data: Uint8Array; t: number } | null {
+  get(
+    index: number,
+  ): { data: Uint8Array; t: number; shift: { x: number; y: number } } | null {
     const slot = this.slots[index % this.slots.length];
     return slot.index === index ? slot : null;
   }
@@ -55,15 +61,21 @@ export function buildPassPayload(
   framePeriodUs: number | null,
 ): PassPayload {
   const frames: PassPayload["frames"] = [];
+  const cameraShift: { x: number; y: number }[] = [];
   for (let i = detection.firstFrame - 1; i <= detection.lastFrame + 1; i++) {
     const f = ring.get(i);
-    if (f) frames.push({ t: f.t, frameIndex: i, data: f.data.slice() });
+    if (!f) continue;
+    frames.push({ t: f.t, frameIndex: i, data: f.data.slice() });
+    cameraShift.push(f.shift);
   }
   const backgroundFrames: Uint8Array[] = [];
+  const backgroundShift: { x: number; y: number }[] = [];
   const end = detection.firstFrame - BACKGROUND_GAP;
   for (let i = end - BACKGROUND_FRAMES + 1; i <= end; i++) {
     const f = ring.get(i);
-    if (f) backgroundFrames.push(f.data.slice());
+    if (!f) continue;
+    backgroundFrames.push(f.data.slice());
+    backgroundShift.push(f.shift);
   }
   return {
     id,
@@ -74,5 +86,7 @@ export function buildPassPayload(
     backgroundFrames,
     detection,
     framePeriodUs,
+    cameraShift,
+    backgroundShift,
   };
 }

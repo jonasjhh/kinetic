@@ -7,12 +7,19 @@ import {
   type DiscMeasurement,
   type MeasureBuffers,
 } from "./measureDisc";
-import { estimateSpin, measureMarker, selectMarkerSamples } from "./spin";
+import {
+  estimateSpin,
+  markerPolarity,
+  measureMarker,
+  selectMarkerSamples,
+} from "./spin";
 import { regularizeTimestamps } from "./timestamps";
 import {
   expectedSpinSign,
   focalLengthPx,
   type AnalysisConfig,
+  type AnalysisTrace,
+  type FrameTrace,
   type Confidence,
   type PassOutcome,
   type PassPayload,
@@ -31,14 +38,17 @@ interface FrameMeasurement {
   t: number; // seconds
   data: Uint8Array;
   m: DiscMeasurement;
+  trace: FrameTrace;
 }
 
 // Full-resolution analysis of one detected pass, run off the capture path:
 // median background → per-frame disc silhouette → kinematic fit (speed) →
-// marker angles (spin).
+// marker angles (spin). When `trace` is given, what happened to every frame
+// is recorded in it (debug mode); the analysis itself is identical.
 export function analyzePass(
   payload: PassPayload,
   config: AnalysisConfig,
+  trace?: AnalysisTrace,
 ): PassOutcome {
   const { width, height, detScale, frames, detection } = payload;
   if (frames.length < 2) {
@@ -70,6 +80,20 @@ export function analyzePass(
     detPoints.map((p) => toStored(p.y)),
   );
   const seedDiameter = detection.diameterPx * detScale;
+  const frameTraces: FrameTrace[] = frames.map((f, i) => ({
+    frameIndex: f.frameIndex,
+    tMs: times[i] * 1000,
+    predicted: null,
+    fullyInView: false,
+    measurement: null,
+    onPath: false,
+    usedForSpeed: false,
+    marker: null,
+  }));
+  if (trace) {
+    trace.frames = frameTraces;
+    trace.seedDiameterPx = seedDiameter;
+  }
   const seedMajor =
     Math.max(...detection.points.map((p) => p.major)) * detScale;
   let motion = unit(trackX.slope, trackY.slope);
@@ -89,6 +113,8 @@ export function analyzePass(
     const y = trackY.intercept + trackY.slope * t;
     const r = seedDiameter / 2;
     if (x < -r || y < -r || x > width - 1 + r || y > height - 1 + r) return;
+    const ft = frameTraces[i];
+    ft.predicted = { x, y };
     const m = measureDisc(
       frame.data,
       background,
@@ -98,10 +124,13 @@ export function analyzePass(
       motion,
       buffers,
     );
-    if (m) measured.push({ t, data: frame.data, m });
+    if (m) measured.push({ t, data: frame.data, m, trace: ft });
     const fullyInView =
       x >= r && y >= r && x <= width - 1 - r && y <= height - 1 - r;
-    const nearPath = m && Math.hypot(m.cx - x, m.cy - y) < 0.5 * seedDiameter;
+    const nearPath = !!m && Math.hypot(m.cx - x, m.cy - y) < 0.5 * seedDiameter;
+    ft.measurement = m;
+    ft.fullyInView = fullyInView;
+    ft.onPath = nearPath;
     if (fullyInView && !nearPath) missing++;
   });
 
@@ -132,6 +161,7 @@ export function analyzePass(
     }
   }
 
+  for (const f of full) f.trace.usedForSpeed = true;
   const samples: KinematicSample[] = full.map((f) => ({
     t: f.t,
     u: f.m.cx,
@@ -144,6 +174,7 @@ export function analyzePass(
     for (const f of measured) {
       if (!f.m.border || !f.m.circle) continue;
       const d = 2 * f.m.circle.r;
+      f.trace.usedForSpeed = true;
       samples.push({
         t: f.t,
         u: f.m.circle.cx,
@@ -197,8 +228,12 @@ export function analyzePass(
       fm.m.cy,
       fm.m.diameter / 2,
     );
-    return marker ? [{ t: fm.t, marker }] : [];
+    return marker ? [{ t: fm.t, marker, trace: fm.trace }] : [];
   });
+  if (markerMeasurements.length > 0) {
+    const key = markerPolarity(markerMeasurements);
+    for (const mm of markerMeasurements) mm.trace.marker = mm.marker[key];
+  }
   const spinSamples = selectMarkerSamples(markerMeasurements);
   const spin = estimateSpin(spinSamples, {
     preferredSign: expectedSpinSign(config.throwType),

@@ -1,6 +1,12 @@
 import { measureMarker } from "../analysis/spin";
 import { MotionDetector } from "../detection/motionDetector";
-import { PassTracker, trackerConfigFor } from "../detection/passTracker";
+import {
+  PassTracker,
+  trackerConfigFor,
+  type Rejection,
+} from "../detection/passTracker";
+import type { Candidate, PassDetection, TrackPoint } from "../detection/types";
+import { emptyDebugStats, type DebugStats } from "../debug/types";
 import { boxDownsample, median } from "../vision/image";
 import { buildPassPayload, FrameRing } from "./frameRing";
 import type {
@@ -70,6 +76,16 @@ let processingCount = 0;
 let lastHealthPost = 0;
 let reportedError = false;
 
+// Debug mode: same pipeline, plus per-frame candidates, tracker
+// rejections and the frames of the most promising rejected track.
+let debugMode = false;
+let debugStats: DebugStats = emptyDebugStats();
+let bestRejectedPoints = 1;
+const candidateRing: { index: number; list: Candidate[] }[] = Array.from(
+  { length: RING_CAPACITY },
+  () => ({ index: -1, list: [] }),
+);
+
 const queue: VideoFrame[] = [];
 let draining = false;
 
@@ -90,6 +106,8 @@ scope.onmessage = (e: MessageEvent<CaptureCommand>) => {
     case "arm":
       armed = true;
       armedAnnounced = false;
+      debugStats = emptyDebugStats();
+      bestRejectedPoints = 1;
       geometry?.detector.reset();
       geometry?.tracker.reset();
       break;
@@ -109,6 +127,9 @@ scope.onmessage = (e: MessageEvent<CaptureCommand>) => {
       break;
     case "brightness":
       brightnessRequests.push(msg.requestId);
+      break;
+    case "debug":
+      debugMode = msg.enabled;
       break;
     case "resetHealth":
       droppedFrames = 0;
@@ -159,8 +180,21 @@ async function processFrame(frame: VideoFrame) {
         armedAnnounced = true;
         post({ type: "armed" });
       }
+      if (debugMode) {
+        const slot = candidateRing[index % RING_CAPACITY];
+        slot.index = index;
+        slot.list = candidates;
+        debugStats.framesSeen++;
+        debugStats.candidatesSeen += candidates.length;
+      }
       for (const pass of g.tracker.update(index, t / 1e6, candidates)) {
         emitPass(g, pass);
+        if (debugMode) {
+          // Debug mode measures one throw, then stops.
+          debugStats.accepted++;
+          armed = false;
+          break;
+        }
       }
     }
 
@@ -255,6 +289,7 @@ function ensureGeometry(rawWidth: number, rawHeight: number): Geometry {
       detHeight,
     ),
   };
+  geometry.tracker.onRejected = onTrackRejected;
   armedAnnounced = false;
   return geometry;
 }
@@ -273,8 +308,67 @@ function emitPass(g: Geometry, pass: Parameters<typeof buildPassPayload>[1]) {
     ...payload.frames.map((f) => f.data.buffer as ArrayBuffer),
     ...payload.backgroundFrames.map((b) => b.buffer as ArrayBuffer),
   ];
-  const request: AnalyzeRequest = { type: "analyze", payload };
+  if (debugMode) payload.candidates = candidatesFor(payload);
+  const request: AnalyzeRequest = {
+    type: "analyze",
+    payload,
+    debug: debugMode,
+  };
   analysisPort.postMessage(request, transfer);
+}
+
+function candidatesFor(payload: { frames: { frameIndex: number }[] }) {
+  return payload.frames.map((f) => {
+    const slot = candidateRing[f.frameIndex % RING_CAPACITY];
+    return slot.index === f.frameIndex ? slot.list : [];
+  });
+}
+
+// Every finished track the tracker turns down is counted; the frames of
+// the longest one so far are sent to main, so a throw the tracker missed
+// can still be inspected.
+function onTrackRejected(points: TrackPoint[], rejection: Rejection) {
+  if (!debugMode || !armed || !geometry) return;
+  if (points.length < 2) {
+    debugStats.singletons++;
+    return;
+  }
+  debugStats.rejected[rejection.code] =
+    (debugStats.rejected[rejection.code] ?? 0) + 1;
+  if (points.length <= bestRejectedPoints) return;
+  bestRejectedPoints = points.length;
+
+  const detection: PassDetection = {
+    points,
+    firstFrame: points[0].frame,
+    lastFrame: points[points.length - 1].frame,
+    diameterPx: median(points.map((p) => p.d)),
+    diametersPerSecond: 0,
+  };
+  const payload = buildPassPayload(
+    geometry.ring,
+    detection,
+    0,
+    geometry.detFactor,
+    framePeriodUs(),
+  );
+  payload.candidates = candidatesFor(payload);
+  post(
+    {
+      type: "debugCapture",
+      capture: {
+        kind: "rejectedTrack",
+        payload,
+        rejection,
+        outcome: null,
+        trace: null,
+      },
+    },
+    [
+      ...payload.frames.map((f) => f.data.buffer as ArrayBuffer),
+      ...payload.backgroundFrames.map((b) => b.buffer as ArrayBuffer),
+    ],
+  );
 }
 
 function framePeriodUs(): number | null {
@@ -301,6 +395,7 @@ function maybePostHealth() {
   const now = performance.now();
   if (now - lastHealthPost < HEALTH_INTERVAL_MS || !geometry) return;
   lastHealthPost = now;
+  if (debugMode) post({ type: "debugStats", stats: debugStats });
   const period = framePeriodUs();
   post({
     type: "health",

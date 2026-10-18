@@ -3,11 +3,14 @@ import { controlSupport } from "../camera/cameraControls";
 import { useCamera } from "../camera/useCamera";
 import type { MarkerCheck } from "../capture/messages";
 import { CameraView } from "../components/CameraView";
+import { DebugReport } from "../components/DebugReport";
 import { SetupChecks } from "../components/SetupChecks";
 import { ThrowList } from "../components/ThrowList";
 import { useDeviceTilt } from "../device/useDeviceTilt";
 import { useScanSession, type ScanPhase } from "../scan/useScanSession";
-import type { Settings } from "../settings/settings";
+import { downloadRecording } from "../recording/download";
+import { encodeRecording } from "../recording/passRecording";
+import type { ScanMode, Settings } from "../settings/settings";
 import { colors, help, page, pillButton, primaryButton } from "../ui/theme";
 
 const MARKER_POLL_MS = 300;
@@ -22,10 +25,12 @@ const PHASE_TEXT: Record<ScanPhase, string> = {
 
 export function ScanScreen({
   settings,
+  update,
   onOpenSettings,
   onOpenGuide,
 }: {
   settings: Settings;
+  update: (patch: Partial<Settings>) => void;
   onOpenSettings: () => void;
   onOpenGuide: () => void;
 }) {
@@ -84,14 +89,20 @@ export function ScanScreen({
 
   const saveLastPass = useCallback(async () => {
     const buffer = await pipeline.exportLastPass();
-    if (!buffer) return;
-    const url = URL.createObjectURL(new Blob([buffer]));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `kinetic-pass-${new Date().toISOString().replace(/[:.]/g, "-")}.kinetic`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (buffer) downloadRecording(buffer);
   }, [pipeline]);
+
+  const debugShown = session.debugCapture ?? session.nearMiss;
+  const saveDebugCapture = () => {
+    if (!debugShown) return;
+    downloadRecording(
+      encodeRecording({
+        payload: debugShown.payload,
+        config: session.analysisConfig,
+        outcome: debugShown.outcome,
+      }),
+    );
+  };
 
   const toggleScan = () => {
     if (scanning) {
@@ -135,8 +146,31 @@ export function ScanScreen({
       <p style={styles.status}>
         {phase === "countdown"
           ? `${PHASE_TEXT.countdown} ${session.countdown}`
-          : PHASE_TEXT[phase]}
+          : phase === "ready" && session.debug
+            ? "Debug: watching for one throw. It stops after the first one."
+            : PHASE_TEXT[phase]}
       </p>
+
+      <div style={styles.modes} role="radiogroup" aria-label="Mode">
+        {(["continuous", "debug"] as ScanMode[]).map((m) => (
+          <button
+            key={m}
+            role="radio"
+            aria-checked={settings.mode === m}
+            disabled={scanning}
+            onClick={() => {
+              session.clearDebug();
+              update({ mode: m });
+            }}
+            style={{
+              ...styles.mode,
+              ...(settings.mode === m ? styles.modeOn : null),
+            }}
+          >
+            {m === "continuous" ? "Continuous" : "Debug (one throw)"}
+          </button>
+        ))}
+      </div>
 
       <button
         style={{
@@ -149,11 +183,22 @@ export function ScanScreen({
         {scanning ? "Stop" : "Start"}
       </button>
 
-      <ThrowList
-        throws={session.throws}
-        formatSpeed={session.formatSpeed}
-        onSaveLast={() => void saveLastPass()}
-      />
+      {!session.debug && (
+        <ThrowList
+          throws={session.throws}
+          formatSpeed={session.formatSpeed}
+          onSaveLast={() => void saveLastPass()}
+        />
+      )}
+      {session.debug && session.debugDone && !scanning && (
+        <DebugReport
+          capture={debugShown}
+          stats={pipeline.debugStats}
+          formatSpeed={session.formatSpeed}
+          onSave={saveDebugCapture}
+          onClose={session.clearDebug}
+        />
+      )}
 
       <SetupChecks
         health={pipeline.health}
@@ -188,5 +233,20 @@ const styles: Record<string, React.CSSProperties> = {
   headerButtons: { display: "flex", gap: "0.5rem" },
   h1: { margin: 0 },
   error: { color: colors.bad },
+  modes: { display: "flex", gap: "0.4rem", marginBottom: "0.75rem" },
+  mode: {
+    flex: 1,
+    padding: "0.5rem",
+    borderRadius: 999,
+    border: `1px solid ${colors.border}`,
+    background: "transparent",
+    color: colors.muted,
+    fontSize: "0.9rem",
+  },
+  modeOn: {
+    background: colors.panel,
+    color: colors.text,
+    borderColor: colors.accent,
+  },
   status: { textAlign: "center", color: colors.muted, margin: "0.75rem 0" },
 };

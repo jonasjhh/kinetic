@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AnalysisConfig, PassOutcome } from "../analysis/types";
+import type { DebugCapture, DebugStats } from "../debug/types";
 import type {
   AnalysisCommand,
   AnalysisEvent,
@@ -20,6 +21,7 @@ export interface Pipeline {
   overlay: OverlayBlob[];
   armedReady: boolean;
   error: string | null;
+  debugStats: DebugStats | null;
   arm(): void;
   disarm(): void;
   setOverlay(enabled: boolean): void;
@@ -41,21 +43,29 @@ export function usePipeline({
   track,
   videoRef,
   analysisConfig,
+  debug,
   onResult,
+  onDebugCapture,
 }: {
   track: MediaStreamTrack | null;
   videoRef: React.RefObject<HTMLVideoElement>;
   analysisConfig: AnalysisConfig;
+  // Debug mode: same pipeline, plus frames and per-stage records.
+  debug: boolean;
   onResult: (id: number, outcome: PassOutcome) => void;
+  onDebugCapture: (capture: DebugCapture) => void;
 }): Pipeline {
   const [health, setHealth] = useState<CaptureHealth | null>(null);
   const [overlay, setOverlayBlobs] = useState<OverlayBlob[]>([]);
   const [armedReady, setArmedReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [debugStats, setDebugStats] = useState<DebugStats | null>(null);
 
   const workersRef = useRef<Workers | null>(null);
-  const callbacks = useRef({ onResult });
-  callbacks.current = { onResult };
+  const callbacks = useRef({ onResult, onDebugCapture });
+  callbacks.current = { onResult, onDebugCapture };
+  const debugRef = useRef(debug);
+  debugRef.current = debug;
   const configRef = useRef(analysisConfig);
   configRef.current = analysisConfig;
 
@@ -99,6 +109,12 @@ export function usePipeline({
           resolve?.(msg.meanLuma);
           break;
         }
+        case "debugCapture":
+          callbacks.current.onDebugCapture(msg.capture);
+          break;
+        case "debugStats":
+          setDebugStats(msg.stats);
+          break;
         case "error":
           setError(msg.message);
           break;
@@ -108,6 +124,8 @@ export function usePipeline({
       const msg = e.data;
       if (msg.type === "result")
         callbacks.current.onResult(msg.id, msg.outcome);
+      else if (msg.type === "debugCapture")
+        callbacks.current.onDebugCapture(msg.capture);
       else pending.current.recording.shift()?.(msg.buffer);
     };
 
@@ -132,6 +150,10 @@ export function usePipeline({
         source: "track-processor",
       };
       capture.postMessage(init, [processor.readable, channel.port1]);
+      capture.postMessage({
+        type: "debug",
+        enabled: debugRef.current,
+      } satisfies CaptureCommand);
     } else {
       const init: CaptureCommand = {
         type: "init",
@@ -141,6 +163,10 @@ export function usePipeline({
         source: "video-frame-callback",
       };
       capture.postMessage(init, [channel.port1]);
+      capture.postMessage({
+        type: "debug",
+        enabled: debugRef.current,
+      } satisfies CaptureCommand);
       stopFallback = startVideoFrameCallbackSource(videoRef, capture);
     }
 
@@ -165,6 +191,14 @@ export function usePipeline({
     const config: AnalysisCommand = { type: "config", config: analysisConfig };
     workers.analysis.postMessage(config);
   }, [analysisConfig]);
+
+  useEffect(() => {
+    setDebugStats(null);
+    workersRef.current?.capture.postMessage({
+      type: "debug",
+      enabled: debug,
+    } satisfies CaptureCommand);
+  }, [debug]);
 
   const sendCapture = useCallback((command: CaptureCommand) => {
     workersRef.current?.capture.postMessage(command);
@@ -233,6 +267,7 @@ export function usePipeline({
     overlay,
     armedReady,
     error,
+    debugStats,
     arm,
     disarm,
     setOverlay,

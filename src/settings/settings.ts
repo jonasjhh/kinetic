@@ -3,7 +3,12 @@ import type { ThrowType } from "../analysis/types";
 
 export type SpeedUnit = "kmh" | "mph";
 
+// Continuous: measure throw after throw. Debug: measure one throw, then
+// show its frames and what every stage made of them. Same pipeline.
+export type ScanMode = "continuous" | "debug";
+
 export interface Settings {
+  mode: ScanMode;
   discDiameterMm: number;
   throwType: ThrowType;
   speedUnit: SpeedUnit;
@@ -16,6 +21,7 @@ export interface Settings {
 
 // A standard driver is ~211mm across.
 export const DEFAULT_SETTINGS: Settings = {
+  mode: "continuous",
   discDiameterMm: 211,
   throwType: "rhbh",
   speedUnit: "kmh",

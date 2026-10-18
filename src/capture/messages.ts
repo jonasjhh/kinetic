@@ -3,6 +3,7 @@ import type {
   PassOutcome,
   PassPayload,
 } from "../analysis/types";
+import type { DebugCapture, DebugStats } from "../debug/types";
 
 export interface CaptureHealth {
   fps: number; // measured from frame timestamps
@@ -42,7 +43,8 @@ export type CaptureCommand =
   | { type: "overlay"; enabled: boolean }
   | { type: "markerCheck" }
   | { type: "brightness"; requestId: number }
-  | { type: "resetHealth" };
+  | { type: "resetHealth" }
+  | { type: "debug"; enabled: boolean };
 
 // capture worker → main
 export type CaptureEvent =
@@ -51,6 +53,8 @@ export type CaptureEvent =
   | { type: "armed" } // background model warmed up; throws will be seen
   | { type: "markerCheck"; result: MarkerCheck }
   | { type: "brightness"; requestId: number; meanLuma: number }
+  | { type: "debugCapture"; capture: DebugCapture }
+  | { type: "debugStats"; stats: DebugStats }
   | { type: "error"; message: string };
 
 // main → analysis worker
@@ -62,11 +66,13 @@ export type AnalysisCommand =
 // analysis worker → main
 export type AnalysisEvent =
   | { type: "result"; id: number; outcome: PassOutcome }
-  | { type: "recording"; buffer: ArrayBuffer | null };
+  | { type: "recording"; buffer: ArrayBuffer | null }
+  | { type: "debugCapture"; capture: DebugCapture };
 
 // capture worker → analysis worker, over a dedicated MessageChannel so the
 // pass frames never touch the main thread.
 export interface AnalyzeRequest {
   type: "analyze";
   payload: PassPayload;
+  debug: boolean; // also send the frames and per-frame trace to main
 }

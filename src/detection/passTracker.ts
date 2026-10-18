@@ -8,6 +8,7 @@ export interface TrackerConfig {
   // calibration — only the disc's real diameter.
   minDiametersPerSecond: number;
   maxDiametersPerSecond: number;
+  discDiameterM: number;
 }
 
 export function trackerConfigFor(
@@ -18,6 +19,7 @@ export function trackerConfigFor(
   return {
     minDiametersPerSecond: minSpeedMps / discDiameterM,
     maxDiametersPerSecond: maxSpeedMps / discDiameterM,
+    discDiameterM,
   };
 }
 
@@ -83,6 +85,11 @@ export class PassTracker {
   private config: TrackerConfig;
   private readonly width: number;
   private readonly height: number;
+
+  // Called for every finished track that isn't accepted, with the rule it
+  // failed. Used by debug mode; continuous mode leaves it unset.
+  onRejected: ((points: TrackPoint[], rejection: Rejection) => void) | null =
+    null;
 
   constructor(config: TrackerConfig, width: number, height: number) {
     this.config = config;
@@ -170,10 +177,15 @@ export class PassTracker {
         surviving.push(track);
         return;
       }
-      const pass = this.evaluate(track);
-      if (pass && pass.firstFrame > this.lastEmittedFrame) {
-        this.lastEmittedFrame = pass.lastFrame;
-        finished.push(pass);
+      const verdict = this.evaluate(track);
+      if (!verdict.ok) {
+        this.onRejected?.(track.points, {
+          code: verdict.code,
+          detail: verdict.detail,
+        });
+      } else if (verdict.pass.firstFrame > this.lastEmittedFrame) {
+        this.lastEmittedFrame = verdict.pass.lastFrame;
+        finished.push(verdict.pass);
       }
     });
 
@@ -216,18 +228,24 @@ export class PassTracker {
     return hi > lo && Number.isFinite(hi - lo) ? (hi - lo) * len : 0;
   }
 
-  private evaluate(track: Track): PassDetection | null {
+  private evaluate(track: Track): Verdict {
     const points = track.points;
-    if (points.length < MIN_POINTS) return null;
+    if (points.length < MIN_POINTS)
+      return reject(
+        "too-few",
+        `only ${points.length} detections (need ${MIN_POINTS})`,
+      );
     const gaps =
       points[points.length - 1].frame - points[0].frame + 1 - points.length;
-    if (gaps > MAX_GAPS_PER_TRACK) return null;
+    if (gaps > MAX_GAPS_PER_TRACK)
+      return reject("gaps", `${gaps} missed frames inside the track`);
     const full = points.filter((p) => !p.border);
-    if (full.length === 0) return null;
+    if (full.length === 0) return reject("never-full", "never fully in view");
 
     const sizes = full.map((p) => p.d);
-    if (Math.max(...sizes) / Math.min(...sizes) > ACCEPT_SIZE_SPREAD)
-      return null;
+    const spread = Math.max(...sizes) / Math.min(...sizes);
+    if (spread > ACCEPT_SIZE_SPREAD)
+      return reject("size", `size varies ${spread.toFixed(2)}× between frames`);
     const diameter = median(sizes);
 
     const t = points.map((p) => p.t);
@@ -244,16 +262,21 @@ export class PassTracker {
       dps < this.config.minDiametersPerSecond ||
       dps > this.config.maxDiametersPerSecond
     ) {
-      return null;
+      return reject(
+        "speed",
+        `speed ${(dps * this.config.discDiameterM).toFixed(1)} m/s outside the plausible range`,
+      );
     }
 
     const first = points[0];
     const last = points[points.length - 1];
     const net = Math.hypot(last.x - first.x, last.y - first.y);
-    if (net < ACCEPT_MIN_NET_DIAMETERS * diameter) return null;
+    if (net < ACCEPT_MIN_NET_DIAMETERS * diameter)
+      return reject("barely-moved", "barely moved");
 
     const rms = Math.hypot(fx.rms, fy.rms);
-    if (rms > ACCEPT_MAX_RMS_DIAMETERS * diameter) return null;
+    if (rms > ACCEPT_MAX_RMS_DIAMETERS * diameter)
+      return reject("not-straight", "path is not straight");
 
     const frameDt = minPositiveStep(t);
     const reachesEdge = (time: number) =>
@@ -267,7 +290,10 @@ export class PassTracker {
       reachesEdge(first.t - EDGE_EXTRAPOLATION_FRAMES * frameDt);
     const left =
       last.border || reachesEdge(last.t + EDGE_EXTRAPOLATION_FRAMES * frameDt);
-    if (!entered || !left) return null;
+    if (!entered)
+      return reject("appeared-mid", "appeared in the middle of the image");
+    if (!left)
+      return reject("vanished-mid", "vanished in the middle of the image");
 
     const chord = this.chordLength(
       (first.x + last.x) / 2,
@@ -275,16 +301,46 @@ export class PassTracker {
       fx.slope,
       fy.slope,
     );
-    if (net < MIN_CHORD_FRACTION * chord) return null;
+    if (net < MIN_CHORD_FRACTION * chord)
+      return reject(
+        "short-path",
+        "covered too little of its path across the image",
+      );
 
     return {
-      points,
-      firstFrame: first.frame,
-      lastFrame: last.frame,
-      diameterPx: diameter,
-      diametersPerSecond: dps,
+      ok: true,
+      pass: {
+        points,
+        firstFrame: first.frame,
+        lastFrame: last.frame,
+        diameterPx: diameter,
+        diametersPerSecond: dps,
+      },
     };
   }
+}
+
+export type RejectCode =
+  | "too-few"
+  | "gaps"
+  | "never-full"
+  | "size"
+  | "speed"
+  | "barely-moved"
+  | "not-straight"
+  | "appeared-mid"
+  | "vanished-mid"
+  | "short-path";
+
+export interface Rejection {
+  code: RejectCode;
+  detail: string;
+}
+
+type Verdict = { ok: true; pass: PassDetection } | ({ ok: false } & Rejection);
+
+function reject(code: RejectCode, detail: string): Verdict {
+  return { ok: false, code, detail };
 }
 
 function minPositiveStep(t: number[]): number {

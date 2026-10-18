@@ -23,6 +23,17 @@ the ground, camera up, and the disc flies over it. Android (Chrome) first.
   controls, level, marker), and spoken results and warnings while the phone
   lies screen-down.
 
+## Modes
+
+- **Continuous**: measures throw after throw with the phone left on the
+  ground; results are spoken and listed.
+- **Debug (one throw)**: the same pipeline, but it stops after the first
+  throw and shows its frames. Each frame shows the detector's moving blobs,
+  the track, the predicted path position, the full-resolution disc
+  measurement and the spin marker. It also shows why the tracker or the
+  analysis rejected a track, and counts for the whole session. If no throw
+  is accepted, it shows the longest track the tracker turned down.
+
 ## Tests
 
     pnpm test

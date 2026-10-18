@@ -1,5 +1,10 @@
 import { analyzePass } from "../analysis/analyzePass";
-import type { AnalysisConfig, PassOutcome } from "../analysis/types";
+import type {
+  AnalysisConfig,
+  AnalysisTrace,
+  PassOutcome,
+  PassPayload,
+} from "../analysis/types";
 import { buildPassPayload, FrameRing } from "../capture/frameRing";
 import { MotionDetector } from "../detection/motionDetector";
 import { PassTracker, trackerConfigFor } from "../detection/passTracker";
@@ -20,7 +25,13 @@ export function runPipeline(
   fps: number,
   frameCount: number,
   passStartS: number,
-): { passes: PassDetection[]; outcomes: PassOutcome[] } {
+  options: { trace?: boolean } = {},
+): {
+  passes: PassDetection[];
+  outcomes: PassOutcome[];
+  payloads: PassPayload[];
+  traces: AnalysisTrace[];
+} {
   const renderer = new SceneRenderer(scene);
   const factor = 2;
   const detW = Math.floor(scene.width / factor);
@@ -40,6 +51,8 @@ export function runPipeline(
   };
 
   const passes: PassDetection[] = [];
+  const payloads: PassPayload[] = [];
+  const traces: AnalysisTrace[] = [];
   const outcomes: PassOutcome[] = [];
   for (let i = 0; i < frameCount; i++) {
     const tCapture = i / fps;
@@ -59,8 +72,13 @@ export function runPipeline(
         factor,
         1e6 / fps,
       );
-      outcomes.push(analyzePass(payload, config));
+      const trace: AnalysisTrace = { frames: [], seedDiameterPx: 0 };
+      outcomes.push(
+        analyzePass(payload, config, options.trace ? trace : undefined),
+      );
+      payloads.push(payload);
+      traces.push(trace);
     }
   }
-  return { passes, outcomes };
+  return { passes, outcomes, payloads, traces };
 }

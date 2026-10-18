@@ -10,6 +10,7 @@ import {
   type ControlStatus,
 } from "../camera/cameraControls";
 import { usePipeline } from "../capture/usePipeline";
+import type { DebugCapture } from "../debug/types";
 import type { DeviceTilt } from "../device/useDeviceTilt";
 import { lockPortrait, useWakeLock } from "../device/screen";
 import { Feedback } from "../feedback/feedback";
@@ -46,6 +47,15 @@ export function useScanSession({
   const [countdown, setCountdown] = useState(0);
   const [throws, setThrows] = useState<ThrowRecord[]>([]);
   const [controls, setControls] = useState<ControlStatus | null>(null);
+  // Debug mode: the one analysed pass, or failing that the longest track
+  // the tracker turned down.
+  const [debugCapture, setDebugCapture] = useState<DebugCapture | null>(null);
+  const [nearMiss, setNearMiss] = useState<DebugCapture | null>(null);
+  const [debugDone, setDebugDone] = useState(false); // a debug run ended
+  const debug = settings.mode === "debug";
+  const debugRef = useRef(debug);
+  debugRef.current = debug;
+  const stopRef = useRef<() => void>(() => {});
   const feedback = useMemo(() => new Feedback(), []);
   const sessionRef = useRef(0);
   const settingsRef = useRef(settings);
@@ -64,10 +74,36 @@ export function useScanSession({
   // (noise, a bird, a chance alignment) is dropped silently.
   const onResult = useCallback(
     (id: number, outcome: PassOutcome) => {
-      if (!outcome.ok) return;
+      if (debugRef.current || !outcome.ok) return; // debug: see below
       setThrows((prev) => [...prev, { id, at: Date.now(), result: outcome }]);
       feedback.cue("measured");
       feedback.say(spokenResult(outcome, settingsRef.current.speedUnit));
+    },
+    [feedback],
+  );
+
+  // Debug mode measures one throw, then stops and shows what each stage
+  // saw — measured or not.
+  const onDebugCapture = useCallback(
+    (capture: DebugCapture) => {
+      if (capture.kind === "rejectedTrack") {
+        setNearMiss(capture);
+        return;
+      }
+      setDebugCapture(capture);
+      stopRef.current();
+      const outcome = capture.outcome;
+      if (outcome?.ok) {
+        feedback.cue("measured");
+        feedback.say(
+          `${spokenResult(outcome, settingsRef.current.speedUnit)} Pick up the phone to see the frames.`,
+        );
+      } else {
+        feedback.cue("warning");
+        feedback.say(
+          "Throw seen but not measured. Pick up the phone to see why.",
+        );
+      }
     },
     [feedback],
   );
@@ -76,7 +112,9 @@ export function useScanSession({
     track,
     videoRef,
     analysisConfig,
+    debug,
     onResult,
+    onDebugCapture,
   });
 
   useWakeLock(phase !== "idle");
@@ -101,6 +139,9 @@ export function useScanSession({
     feedback.unlock();
     void lockPortrait();
     setThrows([]);
+    setDebugCapture(null);
+    setNearMiss(null);
+    setDebugDone(false);
 
     setPhase("countdown");
     feedback.say(
@@ -131,8 +172,10 @@ export function useScanSession({
     feedback.stopSpeaking();
     setPhase("idle");
     setControls(null);
+    if (debugRef.current) setDebugDone(true);
     if (track) void unlockControls(track);
   }, [pipeline, feedback, track]);
+  stopRef.current = stop;
 
   // Spoken warnings while the phone lies screen-down.
   const healthRef = useRef(pipeline.health);
@@ -182,6 +225,16 @@ export function useScanSession({
     countdown,
     throws,
     controls,
+    debug,
+    debugCapture,
+    nearMiss,
+    debugDone,
+    analysisConfig,
+    clearDebug: () => {
+      setDebugCapture(null);
+      setNearMiss(null);
+      setDebugDone(false);
+    },
     pipeline,
     start,
     stop,

@@ -117,13 +117,19 @@ const MIN_MARKER_SCORE = 4;
  * Picks the marker polarity (bright tape or dark tape) with the stronger
  * total response and returns the frames where it was clearly visible.
  */
+export function markerPolarity(
+  measurements: { marker: MarkerMeasurement }[],
+): "bright" | "dark" {
+  const bright = measurements.reduce((s, m) => s + m.marker.bright.score, 0);
+  const dark = measurements.reduce((s, m) => s + m.marker.dark.score, 0);
+  return bright >= dark ? "bright" : "dark";
+}
+
 export function selectMarkerSamples(
   measurements: { t: number; marker: MarkerMeasurement }[],
   minScore = MIN_MARKER_SCORE,
 ): SpinSample[] {
-  const bright = measurements.reduce((s, m) => s + m.marker.bright.score, 0);
-  const dark = measurements.reduce((s, m) => s + m.marker.dark.score, 0);
-  const key = bright >= dark ? "bright" : "dark";
+  const key = markerPolarity(measurements);
   return measurements
     .map((m) => ({ t: m.t, ...m.marker[key] }))
     .filter((s) => s.score >= minScore);

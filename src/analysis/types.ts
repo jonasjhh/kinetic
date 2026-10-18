@@ -1,5 +1,6 @@
-import type { PassDetection } from "../detection/types";
-import type { SpinResult } from "./spin";
+import type { Candidate, PassDetection } from "../detection/types";
+import type { DiscMeasurement } from "./measureDisc";
+import type { MarkerReading, SpinResult } from "./spin";
 
 export type ThrowType = "rhbh" | "rhfh" | "lhbh" | "lhfh";
 
@@ -13,6 +14,9 @@ export interface PassPayload {
   backgroundFrames: Uint8Array[];
   detection: PassDetection; // detection-resolution coordinates
   framePeriodUs: number | null;
+  // Debug mode only: the detector's candidates in each of `frames`
+  // (detection-resolution coordinates).
+  candidates?: Candidate[][];
 }
 
 export interface AnalysisConfig {
@@ -21,6 +25,25 @@ export interface AnalysisConfig {
   // which only affects the (small) vertical speed component.
   fovLongSideDeg: number;
   throwType: ThrowType;
+}
+
+/** What the analysis did with each frame — recorded for debug mode. */
+export interface FrameTrace {
+  frameIndex: number;
+  tMs: number;
+  // Where the detector's track puts the disc centre (stored px); null when
+  // that is outside the image.
+  predicted: { x: number; y: number } | null;
+  fullyInView: boolean;
+  measurement: DiscMeasurement | null;
+  onPath: boolean; // measurement close to the prediction
+  usedForSpeed: boolean;
+  marker: MarkerReading | null;
+}
+
+export interface AnalysisTrace {
+  frames: FrameTrace[];
+  seedDiameterPx: number;
 }
 
 export type Confidence = "high" | "medium" | "low";

@@ -41,6 +41,7 @@ export function App() {
       {screen === "scan" && (
         <ScanScreen
           settings={settings}
+          update={update}
           onOpenSettings={() => setScreen("settings")}
           onOpenGuide={() => openGuide("scan")}
         />

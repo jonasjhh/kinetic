@@ -1,6 +1,7 @@
 import { analyzePass } from "../analysis/analyzePass";
 import type {
   AnalysisConfig,
+  AnalysisTrace,
   PassOutcome,
   PassPayload,
 } from "../analysis/types";
@@ -27,7 +28,7 @@ scope.onmessage = (e: MessageEvent<AnalysisCommand>) => {
     case "init":
       config = msg.config;
       msg.port.onmessage = (pe: MessageEvent<AnalyzeRequest>) =>
-        handlePass(pe.data.payload);
+        handlePass(pe.data.payload, pe.data.debug);
       break;
     case "config":
       config = msg.config;
@@ -47,11 +48,12 @@ scope.onmessage = (e: MessageEvent<AnalysisCommand>) => {
   }
 };
 
-function handlePass(payload: PassPayload) {
+function handlePass(payload: PassPayload, debug: boolean) {
   if (!config) return;
   let outcome: PassOutcome;
+  const trace: AnalysisTrace = { frames: [], seedDiameterPx: 0 };
   try {
-    outcome = analyzePass(payload, config);
+    outcome = analyzePass(payload, config, debug ? trace : undefined);
   } catch (err) {
     outcome = {
       ok: false,
@@ -60,4 +62,11 @@ function handlePass(payload: PassPayload) {
   }
   last = { payload, outcome };
   post({ type: "result", id: payload.id, outcome });
+  if (debug) {
+    // Copied, not transferred: `last` keeps the frames for export.
+    post({
+      type: "debugCapture",
+      capture: { kind: "analyzed", payload, rejection: null, outcome, trace },
+    });
+  }
 }

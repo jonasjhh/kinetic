@@ -37,6 +37,21 @@ describe("full pipeline on synthetic throws", () => {
     expect(result.spin!.directionFromAbove).toBe("cw");
   });
 
+  it("records a per-frame trace for debug mode", () => {
+    const scene = defaultScene({ seed: 4 });
+    const { payloads, outcomes, traces } = runPipeline(scene, 60, 45, 0.4, {
+      trace: true,
+    });
+    expect(payloads).toHaveLength(1);
+    expectResult(outcomes[0]);
+    const frames = traces[0].frames;
+    expect(frames).toHaveLength(payloads[0].frames.length);
+    const used = frames.filter((f) => f.usedForSpeed);
+    expect(used.length).toBeGreaterThanOrEqual(3);
+    expect(used.every((f) => f.onPath && f.measurement)).toBe(true);
+    expect(frames.some((f) => f.marker && f.marker.score >= 4)).toBe(true);
+  });
+
   it("handles 30 fps with 4 ms motion blur", () => {
     const scene = defaultScene({
       exposureS: 0.004,

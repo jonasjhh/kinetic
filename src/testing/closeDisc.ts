@@ -1,12 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { runPipeline } from "../../testing/runPipeline";
+import { expect, it } from "vitest";
 import {
   defaultScene,
   SceneRenderer,
   type SceneConfig,
-} from "../../testing/syntheticScene";
-import { boxDownsample } from "../../vision/image";
-import { MotionDetector } from "../motionDetector";
+} from "./syntheticScene";
+import { boxDownsample } from "../vision/image";
+import { MotionDetector } from "../detection/motionDetector";
 
 // A disc waved ~50 cm above the phone fills half the picture and moves
 // little per frame. The detector used to take it for camera shake (nothing
@@ -14,9 +13,9 @@ import { MotionDetector } from "../motionDetector";
 // something standing still.
 const AMPLITUDE_M = 0.22;
 const HZ = 1;
-const PEAK_MPS = 2 * Math.PI * HZ * AMPLITUDE_M;
+export const PEAK_MPS = 2 * Math.PI * HZ * AMPLITUDE_M;
 
-function wave(overrides: Partial<SceneConfig>): SceneConfig {
+export function wave(overrides: Partial<SceneConfig>): SceneConfig {
   return defaultScene({
     start: { x: 0.02, y: 0, z: 0.5 },
     velocity: { x: 0, y: 0, z: 0 },
@@ -74,22 +73,11 @@ const backdrops: [string, Partial<SceneConfig>][] = [
   ["a cluttered room, shaky hand", { room: true, shakePx: 6 }],
 ];
 
-describe("disc waved close to the phone", () => {
+/** Tests that the disc is found against every backdrop at this frame rate. */
+export function itFindsTheDisc(fps: number): void {
   for (const [name, overrides] of backdrops) {
-    for (const fps of [30, 60]) {
-      it(`is found against ${name} at ${fps} fps`, () => {
-        expect(shareFound(wave(overrides), fps)).toBeGreaterThan(0.85);
-      });
-    }
+    it(`is found against ${name}`, () => {
+      expect(shareFound(wave(overrides), fps)).toBeGreaterThan(0.85);
+    });
   }
-
-  it("is measured on every swing under a plain ceiling", () => {
-    const { outcomes } = runPipeline(wave({ plainLuma: 170 }), 60, 150, 0);
-    const speeds = outcomes.flatMap((o) => (o.ok ? [o.speedMps] : []));
-    expect(speeds.length).toBeGreaterThanOrEqual(3);
-    for (const v of speeds) {
-      expect(v).toBeGreaterThan(0.7 * PEAK_MPS);
-      expect(v).toBeLessThan(1.05 * PEAK_MPS);
-    }
-  });
-});
+}

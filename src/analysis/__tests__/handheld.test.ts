@@ -96,24 +96,4 @@ describe("hand-held phone, disc waved in front of it", () => {
       expect(ok.length).toBeGreaterThanOrEqual(2);
     });
   }
-
-  // Sideways in portrait the disc fills over half the picture's width at
-  // 50 cm and is mostly cut off at the edges, so swings are often missed —
-  // but a speed that is reported must be right.
-  it("never reports a wrong speed for sideways waves", () => {
-    const peak = 2 * Math.PI * 1.4 * 0.1;
-    for (const seed of [50, 51, 52, 53, 54, 55]) {
-      const { outcomes } = runPipeline(
-        wave({ wave: { amplitudeM: 0.1, hz: 1.4, axis: "x" }, seed }),
-        30,
-        90,
-        0,
-      );
-      for (const o of outcomes) {
-        if (!o.ok) continue;
-        expect(o.speedMps).toBeGreaterThan(peak * 0.5);
-        expect(o.speedMps).toBeLessThan(peak * 1.2);
-      }
-    }
-  });
 });

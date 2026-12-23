@@ -137,7 +137,6 @@ export function selectMarkerSamples(
 
 export interface SpinConfig {
   preferredSign: 1 | -1; // expected sign of the image-convention rate
-  minRps?: number;
   maxRps?: number;
 }
 
@@ -150,6 +149,11 @@ export interface SpinResult {
 }
 
 const GRID_STEP_RPS = 0.01;
+// Slower than this counts as not spinning (a disc held in the hand); no
+// throw turns this slowly.
+const STILL_RPS = 3;
+// Peaks closer than this are the same rate, not alternatives.
+const DISTINCT_RPS = 1;
 const TIE_TOLERANCE = 0.02;
 
 // The marker turns ω·Δt between frames, which is usually more than half a
@@ -162,13 +166,16 @@ const TIE_TOLERANCE = 0.02;
 // Frame times off a regular grid (variable frame rate) break the alias
 // comb; dropped frames don't, since the remaining frames still sit on the
 // same grid. The expected spin direction (from the throw type) settles
-// remaining ties, and such ties never get "high" confidence.
+// ties between opposite directions, and such ties never get "high"
+// confidence. What it can't settle is not guessed: a disc that doesn't
+// turn looks exactly like one turning once per frame (1800 rpm at 30 fps),
+// so when "still" fits as well as a spin does, or two rates in the expected
+// direction fit equally, there is no answer (null).
 export function estimateSpin(
   samples: SpinSample[],
   config: SpinConfig,
 ): SpinResult | null {
   if (samples.length < 2) return null;
-  const minRps = config.minRps ?? 3;
   const maxRps = config.maxRps ?? 35;
   const t0 = samples[0].t;
   const ts = samples.map((s) => s.t - t0);
@@ -179,10 +186,6 @@ export function estimateSpin(
   for (let i = 0; i <= steps; i++) {
     const w = -maxRps + i * GRID_STEP_RPS;
     rates.push(w);
-    if (Math.abs(w) < minRps) {
-      coherence.push(-1);
-      continue;
-    }
     let re = 0;
     let im = 0;
     for (let k = 0; k < samples.length; k++) {
@@ -196,7 +199,6 @@ export function estimateSpin(
   const peaks: { rate: number; c: number }[] = [];
   for (let i = 0; i < rates.length; i++) {
     const c = coherence[i];
-    if (c < 0) continue;
     const left = i > 0 ? coherence[i - 1] : -1;
     const right = i < rates.length - 1 ? coherence[i + 1] : -1;
     if (c >= left && c >= right) peaks.push({ rate: rates[i], c });
@@ -210,6 +212,15 @@ export function estimateSpin(
     return sa - sb || Math.abs(a.rate) - Math.abs(b.rate);
   });
   const chosen = ties[0];
+  const isStill = (rate: number) => Math.abs(rate) < STILL_RPS;
+  const ambiguous = ties.some(
+    (p) =>
+      Math.abs(p.rate - chosen.rate) > DISTINCT_RPS &&
+      (isStill(p.rate) ||
+        isStill(chosen.rate) ||
+        Math.sign(p.rate) === Math.sign(chosen.rate)),
+  );
+  if (ambiguous) return null;
 
   // Refine: unwrap every phase against the chosen rate, then fit a line.
   const unwrapped = samples.map(
@@ -233,17 +244,17 @@ export function estimateSpin(
   }
   const rate = stt > 0 ? stp / stt / (2 * Math.PI) : chosen.rate;
 
-  const rivals = peaks.filter((p) => Math.abs(p.rate - chosen.rate) > 1);
+  const rivals = peaks.filter(
+    (p) => Math.abs(p.rate - chosen.rate) > DISTINCT_RPS,
+  );
   const rivalC = rivals.length ? Math.max(...rivals.map((p) => p.c)) : 0;
-  const uniqueInPreferred =
-    ties.filter((p) => Math.sign(p.rate) === config.preferredSign).length === 1;
 
   let confidence: SpinResult["confidence"];
   if (samples.length >= 3 && chosen.c > 0.9 && chosen.c - rivalC > 0.15) {
     confidence = "high";
   } else if (
     (samples.length >= 3 && chosen.c > 0.8) ||
-    (samples.length === 2 && uniqueInPreferred)
+    (samples.length === 2 && Math.sign(chosen.rate) === config.preferredSign)
   ) {
     confidence = "medium";
   } else {

@@ -17,6 +17,12 @@ const MIN_CIRCLE_POINTS = 12;
 // both cases the rim circle is the disc.
 const CLEAN_WIDTH_TOLERANCE = 0.12;
 const MIN_RIM_COVERAGE = 0.4;
+// ...unless the silhouette itself is plainly a disc, blurred or tilted: a
+// filled ellipse, as wide as the largest circle that fits inside it. A
+// circle fitted to such a stretched rim would come out too big.
+const MIN_ELLIPSE_FILL = 0.97;
+const MAX_ELLIPSE_WIDTH = 1.06;
+const MAX_ELLIPSE_LENGTH = 1.7;
 
 export interface DiscMeasurement {
   cx: number;
@@ -191,8 +197,15 @@ function measureInWindow(
 
   const widthAcrossMotion = widthAcross(shape, motion.x, motion.y);
   const rim = rimCircle(region, width, height);
+  const plainEllipse =
+    !!rim &&
+    region.count >
+      MIN_ELLIPSE_FILL * (Math.PI / 4) * shape.major * shape.minor &&
+    shape.minor < MAX_ELLIPSE_WIDTH * 2 * rim.inscribedR &&
+    shape.major < MAX_ELLIPSE_LENGTH * shape.minor;
   const attached =
     !!rim &&
+    !plainEllipse &&
     Math.abs(widthAcrossMotion / (2 * rim.r) - 1) > CLEAN_WIDTH_TOLERANCE;
 
   // Not a clean disc, and no round rim could be fitted: whatever this is
@@ -243,7 +256,13 @@ function rimCircle(
   region: FilledRegion,
   width: number,
   height: number,
-): { cx: number; cy: number; r: number; fromRim: boolean } | null {
+): {
+  cx: number;
+  cy: number;
+  r: number;
+  fromRim: boolean;
+  inscribedR: number;
+} | null {
   const inscribed = inscribedCircle(region.inside, region.w, region.h);
   if (!inscribed) return null;
   const outline = outlinePoints(
@@ -263,12 +282,19 @@ function rimCircle(
     seed: region.x0 * 7919 + region.y0,
   });
   if (fit && fit.coverage >= MIN_RIM_COVERAGE)
-    return { cx: fit.cx, cy: fit.cy, r: fit.r, fromRim: true };
+    return {
+      cx: fit.cx,
+      cy: fit.cy,
+      r: fit.r,
+      fromRim: true,
+      inscribedR: inscribed.r,
+    };
   return {
     cx: inscribed.cx + region.x0,
     cy: inscribed.cy + region.y0,
     r: inscribed.r,
     fromRim: false,
+    inscribedR: inscribed.r,
   };
 }
 

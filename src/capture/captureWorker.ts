@@ -190,7 +190,7 @@ async function processFrame(frame: VideoFrame) {
     trackTiming(t);
 
     boxDownsample(stored, g.width, g.detFactor, g.det, g.detWidth, g.detHeight);
-    const candidates = g.detector.process(g.det);
+    const candidates = g.detector.process(g.det, t / 1e6);
     const shake = g.detector.cumulativeShift;
     g.ring.commit(index, t, {
       x: shake.x * g.detFactor,

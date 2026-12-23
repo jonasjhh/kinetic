@@ -15,6 +15,8 @@ export interface SceneConfig {
   discLuma: number;
   markerLuma: number | null; // null = no marker
   markerWidthM: number;
+  printContrast: number; // artwork on the disc, ± brightness
+  tiltDeg: number; // hyzer: narrows the disc across x
   noise: number; // uniform noise amplitude
   seed: number;
   // A dark rectangle moving in pixel units (e.g. the thrower's arm/body).
@@ -32,6 +34,9 @@ export interface SceneConfig {
   // Hand-held testing: a cluttered room instead of sky, camera shake, an
   // arm holding the disc, and motion that starts and stops in view.
   room: boolean;
+  // An even, featureless backdrop (white ceiling, overcast sky) at this
+  // brightness: the disc and arm are then the only texture in view.
+  plainLuma: number | null;
   shakePx: number; // amplitude of the camera shake, px
   armWidthM: number | null; // arm from the disc to the bottom image edge
   moveDurationS: number | null; // disc moves only for t in [0, this]
@@ -67,6 +72,9 @@ export function defaultScene(
     seed: 1,
     distractor: null,
     room: false,
+    plainLuma: null,
+    printContrast: 0,
+    tiltDeg: 0,
     shakePx: 0,
     armWidthM: null,
     moveDurationS: null,
@@ -102,7 +110,9 @@ export class SceneRenderer {
     const height = config.height + 2 * MARGIN;
     this.baseWidth = width;
     this.base = new Float32Array(width * height);
-    if (config.room) {
+    if (config.plainLuma !== null) {
+      this.base.fill(config.plainLuma);
+    } else if (config.room) {
       // A room: flat walls with hard-edged objects (furniture, frames,
       // a bright window) — the worst case for camera shake.
       const rnd = mulberry32(config.seed + 1000);
@@ -237,6 +247,7 @@ export class SceneRenderer {
       Math.ceil(Math.max(...discs.map((d) => d.v + d.r)) + 1),
     );
 
+    const narrow = Math.cos((c.tiltDeg * Math.PI) / 180);
     for (let y = minV; y <= maxV; y++) {
       for (let x = minU; x <= maxU; x++) {
         let covered = 0;
@@ -245,7 +256,7 @@ export class SceneRenderer {
           // 2×2 spatial supersampling per time sample.
           for (let sy = 0; sy < 2; sy++) {
             for (let sx = 0; sx < 2; sx++) {
-              const px = x - 0.25 + 0.5 * sx - d.u;
+              const px = (x - 0.25 + 0.5 * sx - d.u) / narrow;
               const py = y - 0.25 + 0.5 * sy - d.v;
               const rho = Math.hypot(px, py);
               if (rho > d.r) continue;
@@ -312,12 +323,17 @@ export class SceneRenderer {
     d: { r: number; theta: number; halfStripPx: number },
   ): number {
     const c = this.config;
-    if (c.markerLuma === null) return c.discLuma;
-    if (rho < 0.12 * d.r || rho > 0.95 * d.r) return c.discLuma;
+    let base = c.discLuma;
+    if (c.printContrast && rho < 0.8 * d.r) {
+      const a = Math.atan2(py, px) - d.theta;
+      base += c.printContrast * Math.sin(3 * a + 1) * Math.cos((5 * rho) / d.r);
+    }
+    if (c.markerLuma === null) return base;
+    if (rho < 0.12 * d.r || rho > 0.95 * d.r) return base;
     // Distance from the strip's centre line (a ray at angle theta).
     const along = px * Math.cos(d.theta) + py * Math.sin(d.theta);
-    if (along <= 0) return c.discLuma;
+    if (along <= 0) return base;
     const across = Math.abs(-px * Math.sin(d.theta) + py * Math.cos(d.theta));
-    return across <= d.halfStripPx ? c.markerLuma : c.discLuma;
+    return across <= d.halfStripPx ? c.markerLuma : base;
   }
 }

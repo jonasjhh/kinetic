@@ -110,12 +110,27 @@ describe("full pipeline on synthetic throws", () => {
     expect(result.speedMps / trueSpeed).toBeLessThan(1.05);
   });
 
-  it("ignores a large object drifting slowly through view", () => {
+  it("measures a disc thrown with hyzer", () => {
     const scene = defaultScene({
-      discDiameterM: 0.6, // body-sized blob
-      start: { x: 0, y: 1.2, z: 2 },
-      velocity: { x: 0, y: -1.5, z: 0 },
+      tiltDeg: 30,
+      velocity: { x: 1, y: -21, z: 1 },
+    });
+    const result = runPipeline(scene, 60, 45, 0.4).outcomes[0];
+    expect(result?.ok).toBe(true);
+    if (!result?.ok) return;
+    // Without correcting for the tilt this reads 14% too fast.
+    expect(Math.abs(result.speedMps / Math.hypot(1, 21, 1) - 1)).toBeLessThan(
+      0.04,
+    );
+  });
+
+  it("ignores a large object drifting slowly through view", () => {
+    // Somebody leaning over the phone. (Not a big circle: one drifting
+    // slowly looks exactly like a disc waved slowly, closer by.)
+    const scene = defaultScene({
+      start: { x: 50, y: 50, z: 2 },
       markerLuma: null,
+      distractor: { u: 90, v: 500, w: 150, h: 420, vu: 0, vv: -300 },
     });
     // Tracker still assumes a real disc size (0.211 m).
     const renderer = new SceneRenderer(scene);
@@ -127,7 +142,7 @@ describe("full pipeline on synthetic throws", () => {
     let passes = 0;
     for (let i = 0; i < 90; i++) {
       boxDownsample(renderer.render(i / 60 - 0.3), 360, 2, det, detW, detH);
-      const candidates = detector.process(det);
+      const candidates = detector.process(det, i / 60);
       if (detector.warmedUp)
         passes += tracker.update(i, i / 60, candidates).length;
     }

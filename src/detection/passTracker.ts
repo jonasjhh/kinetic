@@ -47,6 +47,13 @@ const MIN_CHORD_DIAMETERS = 6;
 const MIN_POINTS_IN_VIEW = 4;
 const MIN_NET_DIAMETERS_IN_VIEW = 0.4;
 const MAX_TRACK_POINTS = 40;
+// A disc waved by hand is followed right through its turns, so a track also
+// ends where the disc turns back; otherwise a whole series of swings would
+// be one track, and never a straight one.
+const REVERSAL_DIAMETERS = 0.02;
+// A swing speeds up and slows down again. Its slow ends (below this share of
+// its typical speed) are cut off, leaving the part flown at a steady speed.
+const STEADY_SPEED_FRACTION = 0.6;
 const SIZE_RATIO_MIN = 0.65;
 const SIZE_RATIO_MAX = 1.55;
 // A disc looks the same in every frame of its pass: consistently darker
@@ -54,12 +61,14 @@ const SIZE_RATIO_MAX = 1.55;
 // and vary in strength.
 const CONTRAST_RATIO_MIN = 0.6;
 const CONTRAST_RATIO_MAX = 1 / CONTRAST_RATIO_MIN;
-// The disc's width across its motion doesn't change with blur and its
-// height barely changes during a pass.
-const ACCEPT_SIZE_SPREAD = 1.3;
-// A disc against the sky is seen in every frame while it's in view; the
-// miss tolerance above is for a single bad frame, not a habit.
-const MAX_GAPS_PER_TRACK = 1;
+// The disc's size barely changes during a pass. The odd frame may still be
+// off (a hand in the way, merged with something behind it), so most frames
+// have to agree on the size, not all.
+const SIZE_TOLERANCE = 0.15;
+const MIN_SIZE_AGREEMENT = 0.65;
+// Share of a track's frames that may be missing; the very short tracks have
+// no slack (see below).
+const MAX_GAP_SHARE = 0.2;
 const ACCEPT_MAX_RMS_DIAMETERS = 0.25;
 // Crossing throws travel far more than this anyway (see the chord rules).
 const ACCEPT_MIN_NET_DIAMETERS = 0.4;
@@ -163,13 +172,19 @@ export class PassTracker {
     pairs.sort((a, b) => a.cost - b.cost);
     const trackTaken = new Set<number>();
     const candidateTaken = new Set<number>();
+    const turned: Track[] = []; // swings that ended by turning back
     for (const pair of pairs) {
       if (trackTaken.has(pair.track) || candidateTaken.has(pair.candidate))
         continue;
       trackTaken.add(pair.track);
       candidateTaken.add(pair.candidate);
       const track = this.tracks[pair.track];
-      track.points.push(toPoint(frame, t, candidates[pair.candidate]));
+      const point = toPoint(frame, t, candidates[pair.candidate]);
+      if (turnsBack(track, point)) {
+        turned.push({ ...track, points: track.points });
+        track.points = [track.points[track.points.length - 1]];
+      }
+      track.points.push(point);
       track.misses = 0;
       track.diameter = trackDiameter(track.points);
       track.contrast = median(track.points.map((p) => p.contrast));
@@ -177,14 +192,7 @@ export class PassTracker {
 
     const finished: PassDetection[] = [];
     const surviving: Track[] = [];
-    this.tracks.forEach((track, ti) => {
-      if (!trackTaken.has(ti)) track.misses++;
-      const done =
-        track.misses > MAX_MISSES || track.points.length >= MAX_TRACK_POINTS;
-      if (!done) {
-        surviving.push(track);
-        return;
-      }
+    const finish = (track: Track) => {
       const verdict = this.evaluate(track);
       if (!verdict.ok) {
         this.onRejected?.(track.points, {
@@ -195,6 +203,17 @@ export class PassTracker {
         this.lastEmittedFrame = verdict.pass.lastFrame;
         finished.push(verdict.pass);
       }
+    };
+    turned.forEach(finish);
+    this.tracks.forEach((track, ti) => {
+      if (!trackTaken.has(ti)) track.misses++;
+      const done =
+        track.misses > MAX_MISSES || track.points.length >= MAX_TRACK_POINTS;
+      if (!done) {
+        surviving.push(track);
+        return;
+      }
+      finish(track);
     });
 
     candidates.forEach((c, ci) => {
@@ -237,7 +256,7 @@ export class PassTracker {
   }
 
   private evaluate(track: Track): Verdict {
-    const points = track.points;
+    const points = steadyPart(track.points);
     if (points.length < MIN_POINTS)
       return reject(
         "too-few",
@@ -247,17 +266,30 @@ export class PassTracker {
       points[points.length - 1].frame - points[0].frame + 1 - points.length;
     // A three-frame track has no slack: a real pass that short is seen in
     // consecutive frames.
-    const allowedGaps = points.length > MIN_POINTS ? MAX_GAPS_PER_TRACK : 0;
+    const allowedGaps =
+      points.length > MIN_POINTS
+        ? Math.max(1, Math.floor(MAX_GAP_SHARE * points.length))
+        : 0;
     if (gaps > allowedGaps)
       return reject("gaps", `${gaps} missed frames inside the track`);
     const full = points.filter((p) => !p.border);
     if (full.length === 0) return reject("never-full", "never fully in view");
 
-    const sizes = full.map((p) => p.d);
-    const spread = Math.max(...sizes) / Math.min(...sizes);
-    if (spread > ACCEPT_SIZE_SPREAD)
-      return reject("size", `size varies ${spread.toFixed(2)}× between frames`);
-    const diameter = median(sizes);
+    const diameter = median(full.map((p) => p.d));
+    const agreeing = full.filter(
+      (p) => Math.abs(p.d / diameter - 1) <= SIZE_TOLERANCE,
+    ).length;
+    if (
+      agreeing <
+      Math.max(
+        Math.min(full.length, MIN_POINTS),
+        MIN_SIZE_AGREEMENT * full.length,
+      )
+    )
+      return reject(
+        "size",
+        `only ${agreeing} of ${full.length} frames agree on its size`,
+      );
 
     const t = points.map((p) => p.t);
     const fx = fitLine(
@@ -368,6 +400,50 @@ type Verdict = { ok: true; pass: PassDetection } | ({ ok: false } & Rejection);
 
 function reject(code: RejectCode, detail: string): Verdict {
   return { ok: false, code, detail };
+}
+
+// Whether `next` heads back against the way the track has come so far.
+function turnsBack(track: Track, next: TrackPoint): boolean {
+  const { points, diameter } = track;
+  if (points.length < 3) return false;
+  const first = points[0];
+  const last = points[points.length - 1];
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  const length = Math.hypot(dx, dy);
+  if (length < ACCEPT_MIN_NET_DIAMETERS * diameter) return false;
+  const along = ((next.x - last.x) * dx + (next.y - last.y) * dy) / length;
+  return along < -REVERSAL_DIAMETERS * diameter;
+}
+
+// Drops the slow ends of a swing that starts or ends inside the picture. A
+// throw flies at a constant speed, so nothing of it is dropped.
+function steadyPart(points: TrackPoint[]): TrackPoint[] {
+  if (points.length <= MIN_POINTS_IN_VIEW) return points;
+  const steps = points
+    .slice(1)
+    .map(
+      (p, i) =>
+        Math.hypot(p.x - points[i].x, p.y - points[i].y) / (p.t - points[i].t),
+    );
+  // Upper quartile: the typical speed in the fast part, not a single jump.
+  const sorted = [...steps].sort((a, b) => a - b);
+  const slow = STEADY_SPEED_FRACTION * sorted[Math.floor(0.75 * steps.length)];
+  let from = 0;
+  let to = points.length - 1;
+  while (
+    !points[from].border &&
+    to - from >= MIN_POINTS_IN_VIEW &&
+    steps[from] < slow
+  )
+    from++;
+  while (
+    !points[to].border &&
+    to - from >= MIN_POINTS_IN_VIEW &&
+    steps[to - 1] < slow
+  )
+    to--;
+  return points.slice(from, to + 1);
 }
 
 function minPositiveStep(t: number[]): number {

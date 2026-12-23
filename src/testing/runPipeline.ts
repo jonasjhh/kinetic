@@ -48,6 +48,7 @@ export function runPipeline(
     discDiameterM: scene.discDiameterM,
     fovLongSideDeg: fovFor(scene),
     throwType: "rhbh",
+    exposureS: scene.exposureS,
   };
 
   const passes: PassDetection[] = [];
@@ -60,7 +61,7 @@ export function runPipeline(
     const frame = renderer.render(tCapture - passStartS);
     ring.slotFor(i).set(frame);
     boxDownsample(frame, scene.width, factor, det, detW, detH);
-    const candidates = detector.process(det);
+    const candidates = detector.process(det, tCapture);
     ring.commit(i, Math.round(tCapture * 1e6), {
       x: detector.cumulativeShift.x * factor,
       y: detector.cumulativeShift.y * factor,

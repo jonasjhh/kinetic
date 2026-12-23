@@ -16,9 +16,11 @@ interface Slot {
 export class FrameRing {
   readonly width: number;
   readonly height: number;
+  readonly capacity: number;
   private slots: Slot[];
 
   constructor(width: number, height: number, capacity: number) {
+    this.capacity = capacity;
     this.width = width;
     this.height = height;
     this.slots = Array.from({ length: capacity }, () => ({
@@ -70,10 +72,17 @@ export function buildPassPayload(
   }
   const backgroundFrames: Uint8Array[] = [];
   const backgroundShift: { x: number; y: number }[] = [];
+  // Spread over everything still buffered from before the pass: just before
+  // it, a disc waved by hand is turning and hardly moves, so consecutive
+  // frames would all show it in the same place.
   const end = detection.firstFrame - BACKGROUND_GAP;
-  for (let i = end - BACKGROUND_FRAMES + 1; i <= end; i++) {
-    const f = ring.get(i);
-    if (!f) continue;
+  const available: number[] = [];
+  for (let i = Math.max(0, end - ring.capacity); i <= end; i++) {
+    if (ring.get(i)) available.push(i);
+  }
+  const step = Math.max(1, available.length / BACKGROUND_FRAMES);
+  for (let k = available.length - 1; k >= 0; k -= step) {
+    const f = ring.get(available[Math.round(k)])!;
     backgroundFrames.push(f.data.slice());
     backgroundShift.push(f.shift);
   }

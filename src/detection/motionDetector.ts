@@ -9,13 +9,14 @@ import { blobMask, inscribedCircle } from "../vision/inscribed";
 import { blobShape } from "../vision/shape";
 import type { BlobRejectReason, Candidate, RejectedBlob } from "./types";
 
-// Background = per-pixel median of the last HISTORY_FRAMES frames (not
-// including the current one). A disc covers any given pixel in only a few
-// of them — even when waved back and forth through the same spot — so it
-// never becomes background, and ghosts left by something that moved away
-// vanish within a few frames. Medians are refreshed a band of rows at a
+// Background = per-pixel median of HISTORY_FRAMES samples spread over the
+// last second or so. Spread over *time*, not over consecutive frames: a
+// disc waved close to the camera covers a pixel for 0.1–0.3 s, which at
+// 60 fps is most of 11 consecutive frames, and would become background.
+// Until the history is full every frame is taken, for a quick start. Medians are refreshed a band of rows at a
 // time, so the cost per frame stays flat.
 const HISTORY_FRAMES = 11;
+const HISTORY_INTERVAL_S = 0.09;
 const REFRESH_BANDS = 5;
 
 // A pixel is foreground when it differs from the (gain-corrected)
@@ -26,6 +27,10 @@ const REFRESH_BANDS = 5;
 // doesn't inflate it.
 const SIGMA_K = 4;
 const MIN_SIGMA = 3;
+// ...but only up to a point. The variation can also come from the very thing
+// to be detected: where an arm and disc wave back and forth, every pixel
+// "flickers", and without a limit the detector goes blind right there.
+const MAX_SIGMA = 10;
 const MIN_DIFF = 16;
 const MAD_TO_SIGMA = 1.4826;
 
@@ -45,9 +50,12 @@ const MAX_AREA_PER_CIRCLE = 6;
 const MIN_RIM_COVERAGE = 0.4;
 // Moment width this much larger than the inscribed circle: not a clean disc.
 const ATTACHED_WIDTH_RATIO = 1.12;
-// Share of a blob's pixels that also changed since the previous frame.
-// Rejects stationary foreground (someone standing in view).
+// Rejects stationary foreground (someone standing in view) by the pixels
+// that changed since the previous frame. An evenly coloured disc only
+// changes along its leading edge, so besides a share of the area, a strip
+// this many pixels deep across the disc's width is enough.
 const MIN_MOVING_FRACTION = 0.25;
+const MIN_MOVING_EDGE_PX = 0.5;
 const MAX_CANDIDATES = 40;
 // Debug mode: blobs from this size up are reported when rejected.
 const REPORT_MIN_PIXELS = 8;
@@ -81,6 +89,8 @@ export class MotionDetector {
   private history: Uint8Array[];
   private historyCount = 0;
   private historyHead = 0; // next slot to overwrite
+  private lastHistoryT = -Infinity;
+  private reference: Uint8Array; // gain-matched background, for the shake
   private background: Uint8Array;
   private sigma: Float32Array;
   private refreshBand = 0;
@@ -112,6 +122,7 @@ export class MotionDetector {
       () => new Uint8Array(n),
     );
     this.background = new Uint8Array(n);
+    this.reference = new Uint8Array(n);
     this.sigma = new Float32Array(n);
     this.previous = new Uint8Array(n);
     this.foreground = new Uint8Array(n);
@@ -132,7 +143,8 @@ export class MotionDetector {
     this.historyHead = 0;
   }
 
-  process(frame: Uint8Array): Candidate[] {
+  /** `t`: the frame's capture time in seconds. */
+  process(frame: Uint8Array, t: number): Candidate[] {
     const n = this.width * this.height;
     const { foreground, moving, contrast } = this;
 
@@ -143,7 +155,8 @@ export class MotionDetector {
 
     if (this.historyCount > 0) this.compensateShake(frame);
     if (!this.warmedUp) {
-      this.pushHistory(frame);
+      this.pushHistory(frame, t);
+      this.foreground.fill(0);
       if (this.warmedUp) this.refreshBackground(0, this.height);
       return [];
     }
@@ -172,7 +185,8 @@ export class MotionDetector {
     if (foregroundCount > n * RESET_FOREGROUND_FRACTION) {
       this.reset();
       this.resets++;
-      this.pushHistory(frame);
+      this.pushHistory(frame, t);
+      foreground.fill(0);
       return [];
     }
 
@@ -181,7 +195,7 @@ export class MotionDetector {
       aux: moving,
       values: contrast,
     });
-    this.pushHistory(frame);
+    this.pushHistory(frame, t);
 
     const candidates: Candidate[] = [];
     const rejected: RejectedBlob[] = [];
@@ -256,7 +270,10 @@ export class MotionDetector {
       else if (blob.count > MAX_AREA_PER_CIRCLE * Math.PI * r * r)
         reason = "elongated";
       else if (irregular) reason = "irregular";
-      else if (blob.auxCount / blob.count < MIN_MOVING_FRACTION)
+      else if (
+        blob.auxCount <
+        Math.min(MIN_MOVING_FRACTION * blob.count, MIN_MOVING_EDGE_PX * d)
+      )
         reason = "static";
       if (reason) {
         if (this.collectRejected) {
@@ -313,11 +330,14 @@ export class MotionDetector {
     return n ? sum / n : 0;
   }
 
-  private pushHistory(frame: Uint8Array): void {
+  private pushHistory(frame: Uint8Array, t: number): void {
+    this.previous.set(frame);
+    const elapsed = t - this.lastHistoryT;
+    if (this.warmedUp && elapsed >= 0 && elapsed < HISTORY_INTERVAL_S) return;
+    this.lastHistoryT = t;
     this.history[this.historyHead].set(frame);
     this.historyHead = (this.historyHead + 1) % HISTORY_FRAMES;
     if (this.historyCount < HISTORY_FRAMES) this.historyCount++;
-    this.previous.set(frame);
   }
 
   // Median and median absolute deviation over the history, for rows
@@ -355,23 +375,33 @@ export class MotionDetector {
         }
       }
       background[i] = median;
-      sigma[i] = Math.max(MIN_SIGMA, MAD_TO_SIGMA * mad);
+      sigma[i] = Math.min(MAX_SIGMA, Math.max(MIN_SIGMA, MAD_TO_SIGMA * mad));
     }
   }
 
-  // Measures how far the picture moved since the previous frame and moves
+  // Measures how far the picture moved against the background model (which
+  // is aligned to the previous frame, so this is one frame's movement, but
+  // without rounding errors adding up from frame to frame) and moves
   // the history, background and previous frame by the same amount. Newly
   // exposed edges take the current frame's values (so they read as
   // background, not as foreground).
   private compensateShake(frame: Uint8Array): void {
+    let reference = this.previous;
+    if (this.warmedUp) {
+      const gain = this.estimateGain(frame);
+      reference = this.reference;
+      for (let i = 0; i < reference.length; i++)
+        reference[i] = Math.min(255, gain * this.background[i] + 0.5);
+    }
     const shift = estimateShiftPyramid(
-      this.previous,
+      reference,
       frame,
       this.width,
       this.height,
       MAX_SHAKE_PX,
       this.halfPrev,
       this.halfCurr,
+      this.foreground, // still the previous frame's
     );
     this.lastShift = shift ?? { dx: 0, dy: 0 };
     if (!shift || (shift.dx === 0 && shift.dy === 0)) return;

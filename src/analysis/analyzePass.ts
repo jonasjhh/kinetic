@@ -1,7 +1,9 @@
 import { fitLine } from "../math/fit";
 import { createLabelBuffers } from "../vision/components";
 import { estimateShift } from "../vision/globalShift";
+import { median } from "../vision/image";
 import { widthAcross } from "../vision/shape";
+import { judgePass } from "./discEvidence";
 import { fitKinematics, type KinematicSample } from "./kinematics";
 import {
   measureDisc,
@@ -31,12 +33,21 @@ const MAX_MEDIAN_FRAMES = 15;
 const MIN_PLAUSIBLE_MPS = 0.5; // a disc waved slowly by hand
 const MAX_PLAUSIBLE_MPS = 60;
 const BORDER_WEIGHT = 0.3;
+const CLOSE_SIZE = 0.1;
+const MIN_CLOSE_SHARE = 0.6;
 // Acceptance: enough frames with the disc measured at full resolution.
 const MIN_SAMPLES = 3;
 const MIN_FULL_FRAMES = 2;
-const MAX_RESIDUAL_M = 0.08;
-const MAX_SIZE_SPREAD = 1.35;
-const MAX_PATH_ANGLE_DEG = 45;
+// Length / width of the silhouette above which the disc counts as tilted,
+// and beyond which it isn't a tilted disc at all (45° gives 1.41).
+const MIN_TILT_RATIO = 1.03;
+const MAX_TILT_RATIO = 1.5;
+// How much a blur of length L stretches the silhouette: length² = d² +
+// BLUR_FACTOR·L². Measured on rendered discs with blur up to half their
+// width. (A full smear would give 4/3, but the silhouette is cut inside the
+// faint ends.)
+const BLUR_FACTOR = 0.8;
+const MAX_BLUR_FOR_TILT = 0.5;
 
 interface FrameMeasurement {
   t: number; // seconds
@@ -103,13 +114,13 @@ export function analyzePass(
     Math.max(...detection.points.map((p) => p.major)) * detScale;
   let motion = unit(trackX.slope, trackY.slope);
 
-  const alignment = alignFrames(payload);
   // Where the track puts the disc in each pass frame (that frame's own
   // coordinates), so those pixels are kept out of the background.
   const discAt = frames.map((_, i) => ({
     x: trackX.intercept + trackX.slope * times[i],
     y: trackY.intercept + trackY.slope * times[i],
   }));
+  const alignment = alignFrames(payload, discAt, 0.6 * seedDiameter);
   const background = medianBackground(
     payload,
     seedMajor + seedDiameter,
@@ -127,7 +138,8 @@ export function analyzePass(
   const firstStored = { x: toStored(firstPoint.x), y: toStored(firstPoint.y) };
   const lastStored = { x: toStored(lastPoint.x), y: toStored(lastPoint.y) };
   const measured: FrameMeasurement[] = [];
-  let missing = 0;
+  let inView = 0; // frames that should show the whole disc...
+  let missing = 0; // ...and those that don't
   frames.forEach((frame, i) => {
     const t = times[i];
     const x = trackX.intercept + trackX.slope * t;
@@ -146,14 +158,6 @@ export function analyzePass(
       buffers,
       alignment.frames[i],
     );
-    if (m)
-      measured.push({
-        t,
-        data: frame.data,
-        m,
-        trace: ft,
-        offset: alignment.frames[i],
-      });
     const fullyInView =
       x >= r && y >= r && x <= width - 1 - r && y <= height - 1 - r;
     const nearPath = !!m && Math.hypot(m.cx - x, m.cy - y) < 0.5 * seedDiameter;
@@ -175,18 +179,19 @@ export function analyzePass(
         Math.hypot(m.cx - firstStored.x, m.cy - firstStored.y),
         Math.hypot(m.cx - lastStored.x, m.cy - lastStored.y),
       ) < seedDiameter;
-    if (fullyInView && !nearPath && !nearEnd) missing++;
+    if (fullyInView) inView++;
+    if (fullyInView && !nearPath && !nearEnd) {
+      missing++; // whatever was measured there, it isn't this disc
+    } else if (m) {
+      measured.push({
+        t,
+        data: frame.data,
+        m,
+        trace: ft,
+        offset: alignment.frames[i],
+      });
+    }
   });
-
-  // Continuity: wherever the fitted path puts the disc fully in view, it
-  // must actually be there. A disc can't vanish mid-flight; a chance
-  // alignment of unrelated blobs has nothing before or after it.
-  if (missing > 0) {
-    return {
-      ok: false,
-      reason: "The object vanished mid-flight — not a disc.",
-    };
-  }
 
   let full = measured.filter((f) => !f.m.border);
   full = rejectSizeOutliers(full);
@@ -204,6 +209,9 @@ export function analyzePass(
       if (!f.m.attached)
         f.m.diameter = widthAcross(f.m.shape, motion.x, motion.y);
     }
+    full = rejectSizeOutliers(full);
+    if (config.exposureS)
+      correctForTilt(full, Math.hypot(fx.slope, fy.slope) * config.exposureS);
   }
 
   for (const f of full) f.trace.usedForSpeed = true;
@@ -248,24 +256,6 @@ export function analyzePass(
   });
   if (!fit) return { ok: false, reason: "Speed fit failed." };
 
-  // A disc's size barely changes during a pass. Wildly varying sizes mean
-  // the measurements weren't all of one disc — e.g. the end of an arm cut
-  // off by the image edge — and the size is the scale for the speed.
-  const sizes = samples.map((x) => x.d);
-  if (Math.max(...sizes) / Math.min(...sizes) > MAX_SIZE_SPREAD) {
-    return {
-      ok: false,
-      reason: "Its size changed too much between frames to be one disc.",
-    };
-  }
-  // A disc flies roughly level past the camera; a path steeper than this
-  // comes from sizes changing, not from flight.
-  if (Math.abs(fit.launchAngleDeg) > MAX_PATH_ANGLE_DEG) {
-    return {
-      ok: false,
-      reason: `Path ${fit.launchAngleDeg.toFixed(0)}° from level — not a disc flying past.`,
-    };
-  }
   if (fit.speedMps < MIN_PLAUSIBLE_MPS || fit.speedMps > MAX_PLAUSIBLE_MPS) {
     return {
       ok: false,
@@ -273,11 +263,15 @@ export function analyzePass(
     };
   }
 
-  // A disc flies a straight line over a pass this short; centres that
-  // scatter around the fitted line were not one object.
-  if (fit.rmsResidualM > MAX_RESIDUAL_M) {
-    return { ok: false, reason: "Not a straight flight path." };
-  }
+  const sizes = samples.map((x) => x.d);
+  const verdict = judgePass({
+    found: inView - missing,
+    missing,
+    sizeSpread: Math.max(...sizes) / Math.min(...sizes),
+    residualM: fit.rmsResidualM,
+    pathAngleDeg: fit.launchAngleDeg,
+  });
+  if (!verdict.ok) return verdict;
 
   let confidence: Confidence;
   if (full.length >= 3 && fit.rmsResidualM < 0.04) confidence = "high";
@@ -305,7 +299,9 @@ export function analyzePass(
   });
   const spinNote = spin
     ? null
-    : "Spin marker not seen — put a strip of light tape from the centre to the rim on the underside.";
+    : spinSamples.length >= 2
+      ? "Spin can't be told at this camera frame rate: not spinning would look the same."
+      : "Spin marker not seen — put a strip of light tape from the centre to the rim on the underside.";
 
   return {
     ok: true,
@@ -327,13 +323,40 @@ function unit(x: number, y: number): { x: number; y: number } {
   return len > 0 ? { x: x / len, y: y / len } : { x: 1, y: 0 };
 }
 
-// A frame whose silhouette merged with something else (a shadow, a leaf)
-// shows up as a diameter far from the rest.
+// A frame whose silhouette merged with something else (a shadow, an arm)
+// shows up as a diameter far from the rest. When most frames agree closely,
+// only those are kept; otherwise just the far-off ones are dropped, and the
+// spread that remains counts against the pass.
 function rejectSizeOutliers(frames: FrameMeasurement[]): FrameMeasurement[] {
   if (frames.length < 3) return frames;
-  const sizes = frames.map((f) => f.m.diameter).sort((a, b) => a - b);
-  const med = sizes[sizes.length >> 1];
-  return frames.filter((f) => Math.abs(f.m.diameter / med - 1) < 0.2);
+  const typical = median(frames.map((f) => f.m.diameter));
+  const within = (tolerance: number) =>
+    frames.filter((f) => Math.abs(f.m.diameter / typical - 1) < tolerance);
+  const close = within(CLOSE_SIZE);
+  return close.length >= 3 && close.length >= MIN_CLOSE_SHARE * frames.length
+    ? close
+    : within(0.2);
+}
+
+// A disc seen at an angle is an ellipse: narrower than the disc one way,
+// but its longest extent is still the true diameter. With hyzer it is
+// narrowed across the flight, which made it look farther away and the
+// speed too high (+14% at 30°). Motion blur lengthens the silhouette too,
+// which has to be taken off first. Decided for the pass as a whole, so
+// noise can't switch the measure between frames.
+function correctForTilt(frames: FrameMeasurement[], blurPx: number): void {
+  const clean = frames.filter((f) => !f.m.attached);
+  if (clean.length === 0) return;
+  const width = median(clean.map((f) => f.m.diameter));
+  if (blurPx > MAX_BLUR_FOR_TILT * width) return; // can't tell them apart
+  const lengths = clean.map((f) =>
+    Math.sqrt(Math.max(0, f.m.shape.major ** 2 - BLUR_FACTOR * blurPx ** 2)),
+  );
+  const ratio = median(clean.map((f, i) => lengths[i] / f.m.diameter));
+  if (ratio < MIN_TILT_RATIO || ratio > MAX_TILT_RATIO) return;
+  clean.forEach((f, i) => {
+    f.m.diameter = lengths[i];
+  });
 }
 
 interface Alignment {
@@ -347,13 +370,29 @@ interface Alignment {
 // Camera shake between frames. The detector's running estimate (coarse:
 // detection-resolution steps) is refined against the middle pass frame
 // at full resolution; flat pictures (open sky) keep the coarse value.
-function alignFrames(payload: PassPayload): Alignment {
+function alignFrames(
+  payload: PassPayload,
+  discAt: { x: number; y: number }[],
+  discRadius: number,
+): Alignment {
   const { width, height, detScale, frames } = payload;
   const refIndex = frames.length >> 1;
   const ref = frames[refIndex].data;
   const refShift = payload.cameraShift?.[refIndex] ?? { x: 0, y: 0 };
   const maxShift = payload.cameraShift ? detScale + 1 : 2;
-  const align = (data: Uint8Array, shift?: { x: number; y: number }) => {
+  // Blocks showing the disc say nothing about the camera.
+  const showsDisc = (disc: { x: number; y: number } | undefined) =>
+    disc &&
+    ((x: number, y: number, size: number) => {
+      const dx = Math.max(x - disc.x, 0, disc.x - (x + size));
+      const dy = Math.max(y - disc.y, 0, disc.y - (y + size));
+      return Math.hypot(dx, dy) < discRadius;
+    });
+  const align = (
+    data: Uint8Array,
+    shift?: { x: number; y: number },
+    disc?: { x: number; y: number },
+  ) => {
     const coarse = {
       dx: Math.round((shift?.x ?? refShift.x) - refShift.x),
       dy: Math.round((shift?.y ?? refShift.y) - refShift.y),
@@ -364,10 +403,13 @@ function alignFrames(payload: PassPayload): Alignment {
         maxShift,
         guess: coarse,
         step: 6,
+        skipBlock: showsDisc(disc),
       }) ?? coarse;
     return { x: fine.dx, y: fine.dy };
   };
-  const aligned = frames.map((f, i) => align(f.data, payload.cameraShift?.[i]));
+  const aligned = frames.map((f, i) =>
+    align(f.data, payload.cameraShift?.[i], discAt[i]),
+  );
   const background = payload.backgroundFrames.map((b, i) =>
     align(b, payload.backgroundShift?.[i]),
   );

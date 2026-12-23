@@ -41,6 +41,20 @@ describe("estimateSpin", () => {
     expect(result.confidence).not.toBe("high");
   });
 
+  it("doesn't take a disc that isn't turning for one turning every frame", () => {
+    // Held in the hand at 30 fps: used to come out as 1800 rpm.
+    const times = [0, 1, 2, 3, 4, 5].map((k) => k / 30);
+    expect(estimateSpin(samples(0, times), { preferredSign: 1 })).toBeNull();
+    expect(estimateSpin(samples(0.4, times), { preferredSign: -1 })).toBeNull();
+    expect(estimateSpin(samples(30, times), { preferredSign: 1 })).toBeNull();
+  });
+
+  it("reports hardly any spin when the frame rate can tell", () => {
+    const times = [0, 1, 2, 3, 4, 5].map((k) => k / 60);
+    const result = estimateSpin(samples(0, times), { preferredSign: 1 })!;
+    expect(result.rpm).toBeLessThan(5);
+  });
+
   it("needs at least two marker sightings", () => {
     expect(estimateSpin(samples(15, [0]), { preferredSign: 1 })).toBeNull();
   });

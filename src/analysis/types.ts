@@ -34,6 +34,9 @@ export interface AnalysisConfig {
   // which only affects the (small) vertical speed component.
   fovLongSideDeg: number;
   throwType: ThrowType;
+  // Exposure time of each frame when the camera reports it; needed to tell
+  // a motion-blurred disc from a tilted one. Null or absent: unknown.
+  exposureS?: number | null;
 }
 
 /** What the analysis did with each frame — recorded for debug mode. */

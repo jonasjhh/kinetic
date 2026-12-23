@@ -62,13 +62,20 @@ export function useScanSession({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
+  const exposureMs = controls?.exposureTimeMs ?? null; // only when locked
   const analysisConfig: AnalysisConfig = useMemo(
     () => ({
       discDiameterM: settings.discDiameterMm / 1000,
       fovLongSideDeg: settings.fovLongSideDeg,
       throwType: settings.throwType,
+      exposureS: exposureMs === null ? null : exposureMs / 1000,
     }),
-    [settings.discDiameterMm, settings.fovLongSideDeg, settings.throwType],
+    [
+      settings.discDiameterMm,
+      settings.fovLongSideDeg,
+      settings.throwType,
+      exposureMs,
+    ],
   );
 
   // Only measured throws are reported. A detection the analysis rejects

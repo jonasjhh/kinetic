@@ -21,7 +21,7 @@ function countPasses(scene: SceneConfig, fps: number, seconds: number): number {
   let passes = 0;
   for (let i = 0; i < fps * seconds; i++) {
     boxDownsample(renderer.render(i / fps), 360, 2, det, detW, detH);
-    const candidates = detector.process(det);
+    const candidates = detector.process(det, i / fps);
     if (detector.warmedUp)
       passes += tracker.update(i, i / fps, candidates).length;
   }
